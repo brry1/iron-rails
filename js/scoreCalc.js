@@ -210,10 +210,25 @@ export function computeCalcStandings(calc) {
     if (b.completedTickets.length !== a.completedTickets.length) {
       return b.completedTickets.length - a.completedTickets.length;
     }
+    if (b.stations !== a.stations) return b.stations - a.stations;
     return Number(b.longestPath) - Number(a.longestPath);
   });
 
   return rows;
+}
+
+export function getCalcWinnerIndices(standings) {
+  if (!standings || standings.length === 0) return [];
+  const top = standings[0];
+  return standings
+    .filter(
+      (s) =>
+        s.totalScore === top.totalScore &&
+        s.completedTickets.length === top.completedTickets.length &&
+        s.stations === top.stations &&
+        s.longestPath === top.longestPath
+    )
+    .map((s) => s.playerIndex);
 }
 
 export function serializeCalcState(calc) {

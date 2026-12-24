@@ -9,28 +9,38 @@
  * - Animated floating score popups on route claims
  */
 
-import { CITY_BY_ID, ROUTE_BY_ID } from './mapData.js';
+import { MAPS, getMap, getExpansion, DEFAULT_MAP_ID } from './mapData.js';
 import {
-  ROUTES,
   TRAIN_COLORS,
   COLOR_META,
   PLAYER_COLORS,
   ROUTE_POINTS,
+  BULLET_BONUS_TABLES,
+  BULLET_ZERO_PENALTY,
   countHand,
   getClaimPaymentOptions,
   getBestRouteProgress,
   isDoubleRouteBlocked,
+  isRouteClaimableAsBullet,
+  getStateMap,
+  getStateExpansion,
+  getStationCost,
+  getStationPaymentOptions,
+  getLegalStationCityIds,
   createGame,
   keepInitialTickets,
   drawFaceUpCard,
   drawDeckCard,
   claimRoute,
+  resolveTunnel,
+  buildStation,
   drawTickets,
   keepDrawnTickets,
   passTurn,
   getLegalRouteIds,
   hasAnyLegalMove,
-  getPlayerRoutes,
+  getPlayerEffectiveRoutes,
+  evaluatePlayerTickets,
   isTicketCompleted,
 } from './gameEngine.js';
 import { chooseAiTickets, chooseAiAction } from './ai.js';
@@ -64,8 +74,11 @@ import {
   resetCalcScores,
   computePlayerBreakdown,
   computeCalcStandings,
+  getCalcWinnerIndices,
 } from './scoreCalc.js';
 import { createMapRenderer } from './mapRenderer.js';
+
+const DEFAULT_NAMES = ['You', 'Clara', 'Marcus', 'Evelyn', 'Nora'];
 
 function h(tag, attrs = {}, children = []) {
   const node = document.createElement(tag);
@@ -91,19 +104,14 @@ function h(tag, attrs = {}, children = []) {
   return node;
 }
 
-function cityName(id) {
-  return CITY_BY_ID[id]?.name || id;
-}
-
 function makeDefaultSeats(count = 3, mode = 'solo') {
-  const names = ['You', 'Clara', 'Marcus', 'Evelyn'];
   return Array.from({ length: count }, (_, idx) => {
     const col = PLAYER_COLORS[idx % PLAYER_COLORS.length];
     if (mode === 'pass') {
       return { name: `Player ${idx + 1}`, type: 'human', difficulty: 'standard', colorId: col.id };
     }
     return {
-      name: names[idx] || `Player ${idx + 1}`,
+      name: DEFAULT_NAMES[idx] || `Player ${idx + 1}`,
       type: idx === 0 ? 'human' : 'ai',
       difficulty: idx === 1 ? 'standard' : idx === 2 ? 'hard' : 'easy',
       colorId: col.id,
@@ -114,6 +122,10 @@ function makeDefaultSeats(count = 3, mode = 'solo') {
 export function createUI(root, { prefsRef, audio }) {
   let state = null;
   let screen = 'home';
+  let selectedMapId = DEFAULT_MAP_ID;
+  let selectedExpansionId = getMap(DEFAULT_MAP_ID).defaultExpansionId;
+  let renderedMapId = null;
+  let selectedStationCityId = null;
   let setupSeats = makeDefaultSeats(3, 'solo');
   let customOpen = false;
   let mapRenderer = null;
@@ -124,7 +136,7 @@ export function createUI(root, { prefsRef, audio }) {
   let inspectBoardMode = false;
   let trayCollapsed = false;
   let trayTab = 'play'; // 'play' | 'tickets'
-  let activeModal = null; // null | 'claim' | 'scoreboard' | 'menu' | 'rules' | 'stats'
+  let activeModal = null; // null | 'claim' | 'station' | 'scoreboard' | 'menu' | 'rules' | 'stats'
   let selectedRouteId = null;
   let privacyCurtainFor = null;
   let lastHumanTurnPlayer = null;
@@ -142,6 +154,19 @@ export function createUI(root, { prefsRef, audio }) {
   let calcCustomInput = '';
   let calcResetConfirmActive = false;
   let calcResetConfirmTimer = null;
+
+  function activeMap() {
+    return state ? getStateMap(state) : getMap(selectedMapId);
+  }
+
+  function activeExpansion() {
+    return state ? getStateExpansion(state) : getExpansion(selectedMapId, selectedExpansionId);
+  }
+
+  function cityName(id, mapDef = null) {
+    const m = mapDef || activeMap();
+    return m.cityById[id]?.name || id;
+  }
 
   // Persistent layout nodes
   const homeView = h('div', { className: 'screen screen-home' });
@@ -195,11 +220,19 @@ export function createUI(root, { prefsRef, audio }) {
   }
 
   function ensureMap() {
+    const targetMap = state ? getStateMap(state) : getMap(selectedMapId);
+    if (mapRenderer && renderedMapId !== targetMap.id) {
+      mapRenderer.destroy();
+      mapRenderer = null;
+      renderedMapId = null;
+    }
     if (mapRenderer) return;
     mapRenderer = createMapRenderer(mapMountEl, {
+      mapDef: targetMap,
       getPrefs: () => prefsRef.current,
       onRouteTap: handleRouteTap,
     });
+    renderedMapId = targetMap.id;
   }
 
   function syncPrefsAndRefresh() {
@@ -207,10 +240,12 @@ export function createUI(root, { prefsRef, audio }) {
     renderGame();
   }
 
-  function startNewGame(seats) {
+  function startNewGame(seats, mapId = selectedMapId, expansionId = selectedExpansionId) {
     clearAiTimer();
     try {
       state = createGame({
+        mapId,
+        expansionId,
         players: seats.map((s) => ({
           name: s.name.trim() || 'Player',
           type: s.type,
@@ -222,6 +257,9 @@ export function createUI(root, { prefsRef, audio }) {
       showToast(err.message, 'error');
       return;
     }
+    selectedMapId = state.mapId;
+    selectedExpansionId = state.expansionId;
+    selectedStationCityId = null;
     statsRecordedForGame = false;
     saveGameState(state);
     filterColor = null;
@@ -250,6 +288,9 @@ export function createUI(root, { prefsRef, audio }) {
     }
     clearAiTimer();
     state = loaded;
+    selectedMapId = state.mapId;
+    selectedExpansionId = state.expansionId;
+    selectedStationCityId = null;
     statsRecordedForGame = false;
     filterColor = null;
     activeTicketOverlay = null;
@@ -375,8 +416,12 @@ export function createUI(root, { prefsRef, audio }) {
       const cp = currentPlayer();
       if (!cp || cp.type !== 'ai') return;
 
+      const exp = activeExpansion();
+      const map = activeMap();
+
       if (state.phase === 'initial_tickets') {
-        const keepIds = chooseAiTickets(state, state.currentPlayerIndex, state.pendingTickets, 2);
+        const minKeep = exp.initialMinKeep ?? 2;
+        const keepIds = chooseAiTickets(state, state.currentPlayerIndex, state.pendingTickets, minKeep);
         const res = keepInitialTickets(state, state.currentPlayerIndex, keepIds);
         if (res.ok) {
           afterStateChange({
@@ -389,7 +434,8 @@ export function createUI(root, { prefsRef, audio }) {
       }
 
       if (state.subPhase === 'choosing_tickets') {
-        const keepIds = chooseAiTickets(state, state.currentPlayerIndex, state.pendingTickets, 1);
+        const minKeep = exp.drawMinKeep ?? 1;
+        const keepIds = chooseAiTickets(state, state.currentPlayerIndex, state.pendingTickets, minKeep);
         const res = keepDrawnTickets(state, keepIds);
         if (res.ok) {
           afterStateChange({
@@ -402,18 +448,59 @@ export function createUI(root, { prefsRef, audio }) {
       }
 
       const action = chooseAiAction(state);
-      if (action.type === 'claim_route') {
-        const route = ROUTE_BY_ID[action.routeId];
+      if (action.type === 'resolve_tunnel') {
+        const pt = state.pendingTunnel;
+        const route = pt ? map.routeById[pt.routeId] : null;
+        const res = resolveTunnel(state, action.accept, action.extraPaymentOption);
+        if (res.ok) {
+          if (res.aborted) {
+            const msg = `${cp.name} aborted tunnel ${route ? `${cityName(route.from)}–${cityName(route.to)}` : ''}`;
+            afterStateChange({ toast: msg, toastType: 'ai', publicSummary: msg });
+          } else if (route) {
+            mapRenderer?.showScorePopup(route.id, `+${res.points}`, cp.colorHex, cp.colorTextHex);
+            const msg = `${cp.name} cleared tunnel ${cityName(route.from)}–${cityName(route.to)} (+${res.points})`;
+            afterStateChange({
+              sound: 'playClaim',
+              toast: res.newlyCompleted?.length > 0 ? `${msg} · Ticket done!` : msg,
+              toastType: 'ai',
+              publicSummary: msg,
+            });
+          }
+        }
+      } else if (action.type === 'build_station') {
+        const res = buildStation(state, action.cityId, action.paymentOption);
+        if (res.ok) {
+          const msg = `${cp.name} built a station in ${cityName(action.cityId)}`;
+          afterStateChange({ sound: 'playClaim', toast: msg, toastType: 'ai', publicSummary: msg });
+        }
+      } else if (action.type === 'claim_route') {
+        const route = map.routeById[action.routeId];
         const res = claimRoute(state, action.routeId, action.paymentOption);
         if (res.ok) {
-          mapRenderer?.showScorePopup(action.routeId, `+${res.points}`, cp.colorHex, cp.colorTextHex);
-          const msg = `${cp.name} claimed ${cityName(route.from)}–${cityName(route.to)} (+${res.points})`;
-          afterStateChange({
-            sound: 'playClaim',
-            toast: res.newlyCompleted.length > 0 ? `${msg} · Ticket done!` : msg,
-            toastType: 'ai',
-            publicSummary: msg,
-          });
+          if (res.pendingTunnel) {
+            const msg = `${cp.name} flipped tunnel cards at ${cityName(route.from)}–${cityName(route.to)} (+${res.extraNeeded})`;
+            afterStateChange({ toast: msg, toastType: 'ai', publicSummary: msg });
+            return;
+          }
+          if (res.isBullet) {
+            mapRenderer?.showScorePopup(action.routeId, `🚅+${route.length}`, '#f0c429', '#182b49');
+            const msg = `${cp.name} built Bullet Line ${cityName(route.from)}–${cityName(route.to)} (+${route.length} track)`;
+            afterStateChange({
+              sound: 'playClaim',
+              toast: res.newlyCompleted?.length > 0 ? `${msg} · Ticket done!` : msg,
+              toastType: 'ai',
+              publicSummary: msg,
+            });
+          } else {
+            mapRenderer?.showScorePopup(action.routeId, `+${res.points}`, cp.colorHex, cp.colorTextHex);
+            const msg = `${cp.name} claimed ${cityName(route.from)}–${cityName(route.to)} (+${res.points})`;
+            afterStateChange({
+              sound: 'playClaim',
+              toast: res.newlyCompleted?.length > 0 ? `${msg} · Ticket done!` : msg,
+              toastType: 'ai',
+              publicSummary: msg,
+            });
+          }
         }
       } else if (action.type === 'draw_face_up') {
         const card = state.market[action.marketIndex];
@@ -496,7 +583,11 @@ export function createUI(root, { prefsRef, audio }) {
     const flushNote = res.marketFlushed ? ' · 3+ Locos flushed market!' : '';
     const pubLabel = card === 'wild' ? 'a Locomotive' : COLOR_META[card].label;
     if (res.turnEnded) {
-      const msg = card === 'wild' ? `Took Locomotive — turn done${flushNote}` : flushNote.trim() || null;
+      const msg = card === 'wild'
+        ? `Took Locomotive — turn done${flushNote}`
+        : res.marketFlushed
+          ? '3+ Locos flushed market!'
+          : null;
       afterStateChange({
         sound: 'playCard',
         toast: msg,
@@ -591,25 +682,106 @@ export function createUI(root, { prefsRef, audio }) {
 
   function handleClaimConfirm(routeId, option) {
     const cp = currentPlayer();
+    const map = activeMap();
+    const route = map.routeById[routeId];
     const res = claimRoute(state, routeId, option);
     if (!res.ok) {
       showToast(res.error, 'error', 2100);
       return;
     }
-    mapRenderer?.showScorePopup(routeId, `+${res.points}`, cp.colorHex, cp.colorTextHex);
     activeModal = null;
     selectedRouteId = null;
     expandAllClaimOptions = false;
     filterColor = null;
-    const route = ROUTE_BY_ID[routeId];
+    if (res.pendingTunnel) {
+      afterStateChange({
+        sound: 'playCard',
+        toast: `Tunnel flipped ${res.tunnelRevealed.length} card(s) — needs +${res.extraNeeded} extra!`,
+        toastType: 'info',
+        publicSummary: `${cp.name} is resolving a tunnel at ${cityName(route.from)}–${cityName(route.to)}`,
+      });
+      return;
+    }
+    if (res.isBullet) {
+      mapRenderer?.showScorePopup(routeId, `🚅+${route.length}`, '#f0c429', '#182b49');
+      const pubMsg = `${cp.name} built Bullet Line ${cityName(route.from)}–${cityName(route.to)} (+${route.length} track)`;
+      let msg = `Shared Bullet Line built! (+${route.length} track)`;
+      if (res.newlyCompleted?.length > 0) {
+        const bonus = res.newlyCompleted.reduce((s, t) => s + t.points, 0);
+        msg += ` · Ticket +${bonus}!`;
+        audio.playTicket?.();
+      }
+      afterStateChange({ sound: 'playClaim', toast: msg, toastType: 'success', publicSummary: pubMsg });
+      return;
+    }
+    mapRenderer?.showScorePopup(routeId, `+${res.points}`, cp.colorHex, cp.colorTextHex);
     const pubMsg = `${cp.name} claimed ${cityName(route.from)}–${cityName(route.to)} (+${res.points})`;
-    let msg = `Claimed ${cityName(route.from)}–${cityName(route.to)} (+${res.points})`;
+    let msg = res.tunnelRevealed
+      ? `Tunnel cleared! ${res.tunnelRevealed.length} flipped, 0 extra (+${res.points})`
+      : `Claimed ${cityName(route.from)}–${cityName(route.to)} (+${res.points})`;
     if (res.newlyCompleted?.length > 0) {
       const bonus = res.newlyCompleted.reduce((s, t) => s + t.points, 0);
       msg += ` · Ticket +${bonus}!`;
       audio.playTicket?.();
     }
     afterStateChange({ sound: 'playClaim', toast: msg, toastType: 'success', publicSummary: pubMsg });
+  }
+
+  function handleTunnelResolve(accept, extraOpt = null) {
+    const cp = currentPlayer();
+    const pt = state.pendingTunnel;
+    const map = activeMap();
+    const route = pt ? map.routeById[pt.routeId] : null;
+    const res = resolveTunnel(state, accept, extraOpt);
+    if (!res.ok) {
+      showToast(res.error, 'error', 2100);
+      return;
+    }
+    if (res.aborted) {
+      const msg = route
+        ? `Tunnel aborted at ${cityName(route.from)}–${cityName(route.to)} — kept all cards`
+        : 'Tunnel aborted — kept all cards';
+      afterStateChange({
+        toast: msg,
+        toastType: 'info',
+        publicSummary: `${cp.name} aborted tunnel ${route ? `${cityName(route.from)}–${cityName(route.to)}` : ''}`,
+      });
+      return;
+    }
+    if (route) {
+      mapRenderer?.showScorePopup(route.id, `+${res.points}`, cp.colorHex, cp.colorTextHex);
+      let msg = `Tunnel claimed ${cityName(route.from)}–${cityName(route.to)} (+${res.points})`;
+      if (res.newlyCompleted?.length > 0) {
+        const bonus = res.newlyCompleted.reduce((s, t) => s + t.points, 0);
+        msg += ` · Ticket +${bonus}!`;
+        audio.playTicket?.();
+      }
+      afterStateChange({
+        sound: 'playClaim',
+        toast: msg,
+        toastType: 'success',
+        publicSummary: `${cp.name} cleared tunnel ${cityName(route.from)}–${cityName(route.to)} (+${res.points})`,
+      });
+    }
+  }
+
+  function handleBuildStationConfirm(cityId, paymentOption) {
+    const cp = currentPlayer();
+    const res = buildStation(state, cityId, paymentOption);
+    if (!res.ok) {
+      showToast(res.error, 'error', 2100);
+      return;
+    }
+    activeModal = null;
+    selectedStationCityId = null;
+    filterColor = null;
+    const msg = `Station built in ${cityName(cityId)}!`;
+    afterStateChange({
+      sound: 'playClaim',
+      toast: msg,
+      toastType: 'success',
+      publicSummary: `${cp.name} built a station in ${cityName(cityId)}`,
+    });
   }
 
   function handlePassTurn() {
@@ -627,30 +799,74 @@ export function createUI(root, { prefsRef, audio }) {
   function renderHome() {
     homeView.innerHTML = '';
     const saved = loadGameState();
+    const curMap = getMap(selectedMapId);
+    const curExp = getExpansion(curMap.id, selectedExpansionId);
+    selectedExpansionId = curExp.id;
 
     const hero = h('div', { className: 'home-hero' }, [
       h('img', { src: './icons/icon.svg', alt: 'Iron Rails emblem', className: 'home-logo' }),
       h('h1', { className: 'home-title', textContent: 'IRON RAILS' }),
-      h('p', { className: 'home-subtitle', textContent: 'Build iconic railways across North America' }),
+      h('p', { className: 'home-subtitle', textContent: `${curMap.name} · ${curMap.subtitle}` }),
     ]);
 
     const resumeCard = saved
-      ? h('button', { className: 'btn btn-brass btn-resume', onClick: resumeSavedGame }, [
-          h('span', { className: 'resume-main', textContent: 'Continue Match' }),
-          h('span', {
-            className: 'resume-sub',
-            textContent: `${saved.players.length} Players · Turn ${saved.turnNumber}${saved.finalRound ? ' · Final Round' : ''}`,
-          }),
-        ])
+      ? (() => {
+          const sMap = getMap(saved.mapId);
+          const sExp = getExpansion(sMap.id, saved.expansionId);
+          return h('button', { className: 'btn btn-brass btn-resume', onClick: resumeSavedGame }, [
+            h('span', { className: 'resume-main', textContent: 'Continue Match' }),
+            h('span', {
+              className: 'resume-sub',
+              textContent: `${sMap.shortName} · ${sExp.name} · ${saved.players.length}P · Turn ${saved.turnNumber}${saved.finalRound ? ' · Final Round' : ''}`,
+            }),
+          ]);
+        })()
       : null;
 
+    const mapMetaTags = {
+      north_america: '36 cities · Classic',
+      europe: 'Ferries · Tunnels · Stations',
+      japan: 'Shared Bullet Lines',
+    };
+
+    const pickerSection = h('div', { className: 'panel home-picker-section', style: { padding: '10px 12px' } }, [
+      h('span', { className: 'section-label', textContent: 'Choose Map & Pack' }),
+      h('div', { className: 'map-picker-grid' }, MAPS.map((m) =>
+        h('button', {
+          className: `map-card-btn${m.id === curMap.id ? ' is-active' : ''}`,
+          'aria-pressed': String(m.id === curMap.id),
+          onClick: () => {
+            selectedMapId = m.id;
+            selectedExpansionId = m.defaultExpansionId;
+            renderHome();
+          },
+        }, [
+          h('span', { className: 'map-card-icon', textContent: m.icon || '🗺' }),
+          h('span', { className: 'map-card-title', textContent: m.name }),
+          h('span', { className: 'map-card-meta', textContent: mapMetaTags[m.id] || `${m.cities.length} cities` }),
+        ])
+      )),
+      h('div', { className: 'pack-pill-row' }, curMap.expansions.map((exp) =>
+        h('button', {
+          className: `pack-pill${exp.id === curExp.id ? ' is-active' : ''}`,
+          'aria-pressed': String(exp.id === curExp.id),
+          onClick: () => {
+            selectedExpansionId = exp.id;
+            renderHome();
+          },
+          textContent: exp.name,
+        })
+      )),
+      h('div', { className: 'pack-summary-box', textContent: curExp.summary }),
+    ]);
+
     const primaryCards = h('div', { className: 'mode-grid' }, [
-      h('button', { className: 'mode-card', onClick: () => startNewGame(makeDefaultSeats(3, 'solo')) }, [
+      h('button', { className: 'mode-card', onClick: () => startNewGame(makeDefaultSeats(3, 'solo'), curMap.id, curExp.id) }, [
         h('span', { className: 'mode-icon', textContent: '🚂' }),
         h('strong', { textContent: 'Solo vs AI' }),
         h('span', { className: 'label-muted', textContent: 'You + 2 Bots' }),
       ]),
-      h('button', { className: 'mode-card', onClick: () => startNewGame(makeDefaultSeats(2, 'pass')) }, [
+      h('button', { className: 'mode-card', onClick: () => startNewGame(makeDefaultSeats(2, 'pass'), curMap.id, curExp.id) }, [
         h('span', { className: 'mode-icon', textContent: '👥' }),
         h('strong', { textContent: 'Pass & Play' }),
         h('span', { className: 'label-muted', textContent: '2 Players Local' }),
@@ -677,7 +893,7 @@ export function createUI(root, { prefsRef, audio }) {
         'aria-expanded': String(customOpen),
       },
       [
-        h('span', { textContent: 'Customize Players & Difficulty' }),
+        h('span', { textContent: `Customize Players & Difficulty (${curMap.shortName} · ${curExp.name})` }),
         h('span', { className: 'disclosure-arrow', textContent: customOpen ? '▴' : '▾' }),
       ]
     );
@@ -716,6 +932,7 @@ export function createUI(root, { prefsRef, audio }) {
       h('div', { className: 'home-shell' }, [
         hero,
         resumeCard,
+        pickerSection,
         primaryCards,
         calcCard,
         h('div', { className: 'panel disclosure-panel' }, [customHeader, customPanel]),
@@ -727,14 +944,14 @@ export function createUI(root, { prefsRef, audio }) {
   function renderCustomPanel() {
     const countRow = h('div', { className: 'count-row' }, [
       h('span', { className: 'label-muted', textContent: 'Players' }),
-      h('div', { className: 'segmented' }, [2, 3, 4].map((n) =>
+      h('div', { className: 'segmented' }, [2, 3, 4, 5].map((n) =>
         h('button', {
           className: `seg-btn${setupSeats.length === n ? ' is-active' : ''}`,
           onClick: () => {
             while (setupSeats.length < n) {
               const idx = setupSeats.length;
               setupSeats.push({
-                name: ['You', 'Clara', 'Marcus', 'Evelyn'][idx] || `Player ${idx + 1}`,
+                name: DEFAULT_NAMES[idx] || `Player ${idx + 1}`,
                 type: 'ai',
                 difficulty: 'standard',
                 colorId: PLAYER_COLORS[idx % PLAYER_COLORS.length].id,
@@ -794,8 +1011,8 @@ export function createUI(root, { prefsRef, audio }) {
       seatList,
       h('button', {
         className: 'btn btn-primary btn-block',
-        onClick: () => startNewGame(setupSeats),
-        textContent: 'Start Custom Match',
+        onClick: () => startNewGame(setupSeats, selectedMapId, selectedExpansionId),
+        textContent: `Start ${getMap(selectedMapId).shortName} Match`,
       }),
     ]);
   }
@@ -840,6 +1057,7 @@ export function createUI(root, { prefsRef, audio }) {
     topBarEl.innerHTML = '';
     const cp = currentPlayer();
     if (!cp) return;
+    const map = activeMap();
 
     const activePill = h('button', {
       className: 'player-pill is-active',
@@ -854,6 +1072,26 @@ export function createUI(root, { prefsRef, audio }) {
       h('span', { className: 'p-meta', textContent: `🚂${cp.trains}` }),
       h('span', { className: 'p-score', textContent: `${cp.score}` }),
     ]);
+
+    const extraChips = [];
+    if (map.stationsEnabled) {
+      extraChips.push(
+        h('span', {
+          className: 'topbar-meta-chip',
+          title: `${cp.name} has ${cp.stationsLeft} station(s) left (+4 pts each if unused)`,
+          textContent: `🏛${cp.stationsLeft}`,
+        })
+      );
+    }
+    if (map.bulletEnabled) {
+      extraChips.push(
+        h('span', {
+          className: 'topbar-meta-chip',
+          title: `${state.bulletTrainsLeft} shared Bullet cars left · ${cp.name} contributed ${cp.bulletContribution || 0}`,
+          textContent: `🚅${state.bulletTrainsLeft} · ★${cp.bulletContribution || 0}`,
+        })
+      );
+    }
 
     const rivals = h('div', { className: 'rivals-strip' }, state.players.map((p, idx) => {
       if (idx === state.currentPlayerIndex) return null;
@@ -882,7 +1120,7 @@ export function createUI(root, { prefsRef, audio }) {
       textContent: '⋯',
     });
 
-    topBarEl.append(activePill, rivals, menuBtn);
+    topBarEl.append(activePill, ...extraChips, rivals, menuBtn);
   }
 
   function renderMapControls() {
@@ -927,6 +1165,7 @@ export function createUI(root, { prefsRef, audio }) {
   function renderMapOverlay() {
     if (!mapRenderer || !state) return;
     const cp = currentPlayer();
+    const exp = activeExpansion();
     const legal =
       state.phase === 'playing' &&
       state.subPhase === 'turn_start' &&
@@ -942,7 +1181,7 @@ export function createUI(root, { prefsRef, audio }) {
       cp?.type === 'human' &&
       privacyCurtainFor === null
     ) {
-      const playerRoutes = getPlayerRoutes(state, state.currentPlayerIndex);
+      const playerRoutes = getPlayerEffectiveRoutes(state, state.currentPlayerIndex);
       highlightedTickets = state.pendingTickets.map((t) => ({
         ...t,
         _completed: completedSet.has(t.id) || isTicketCompleted(t, playerRoutes),
@@ -972,6 +1211,7 @@ export function createUI(root, { prefsRef, audio }) {
       longestPathRouteIds: longestIds,
       selectedRouteId,
       lastClaimedRouteId: lastClaimedId,
+      bigCityIds: exp.bigCityIds || [],
     });
   }
 
@@ -983,22 +1223,33 @@ export function createUI(root, { prefsRef, audio }) {
     if (peekMapActive) return;
 
     const cp = currentPlayer();
+    const exp = activeExpansion();
     const isHuman = isHumanInteractiveTurn();
     const isAiThinking = !isHuman && cp?.type === 'ai' && state.phase !== 'game_over';
 
     let promptText = '';
     let promptClass = 'tray-status';
     if (state.phase === 'game_over') {
-      const winner = state.results?.standings?.[0];
-      promptText = `Winner: ${winner?.name || ''} · ${winner?.totalScore ?? 0} pts`;
+      const standings = state.results?.standings || [];
+      const winnerIndices = state.results?.winnerIndices || [];
+      const winner = standings[0];
+      const winnerNames = standings
+        .filter((s) => winnerIndices.includes(s.playerIndex))
+        .map((s) => s.name);
+      promptText = winnerNames.length > 1
+        ? `Tie: ${winnerNames.join(' & ')} · ${winner?.totalScore ?? 0} pts`
+        : `Winner: ${winnerNames[0] || winner?.name || ''} · ${winner?.totalScore ?? 0} pts`;
       promptClass += ' is-accent';
     } else if (isAiThinking) {
       promptText = `${cp.name} is taking a turn…`;
       promptClass += ' is-waiting';
     } else if (state.phase === 'initial_tickets') {
-      promptText = 'Pick your starting tickets (keep 2+)';
+      promptText = `Pick your starting tickets (keep ${exp.initialMinKeep ?? 2}+)`;
     } else if (state.subPhase === 'choosing_tickets') {
-      promptText = 'Pick new tickets (keep 1+)';
+      promptText = `Pick new tickets (keep ${exp.drawMinKeep ?? 1}+)`;
+    } else if (state.subPhase === 'resolving_tunnel') {
+      promptText = `Tunnel flipped! Pay +${state.pendingTunnel?.extraNeeded || 0} or abort`;
+      promptClass += ' is-accent';
     } else if (state.subPhase === 'drawing_second') {
       promptText = 'Draw 1 more card (no face-up Loco)';
       promptClass += ' is-accent';
@@ -1092,11 +1343,17 @@ export function createUI(root, { prefsRef, audio }) {
   }
 
   function renderTrayPlayTab(cp, isHuman) {
+    const map = activeMap();
+    const exp = activeExpansion();
     const wrap = h('div', { className: 'play-tab' });
-    const canDrawAny = isHuman && state.phase === 'playing' && state.subPhase !== 'choosing_tickets';
+    const canDrawAny =
+      isHuman &&
+      state.phase === 'playing' &&
+      state.subPhase !== 'choosing_tickets' &&
+      state.subPhase !== 'resolving_tunnel';
 
-    // 5-card market + deck + tickets button
-    const marketRow = h('div', { className: 'market-strip' });
+    // 5-card market + deck + tickets button (+ Station button on Europe)
+    const marketRow = h('div', { className: `market-strip${map.stationsEnabled ? ' has-station' : ''}` });
     for (let i = 0; i < 5; i += 1) {
       const card = state.market[i];
       if (!card) {
@@ -1158,12 +1415,43 @@ export function createUI(root, { prefsRef, audio }) {
           if (tktDisabled) return;
           handleDrawTicketsTap();
         },
-        title: 'Draw 3 destination tickets',
+        title: `Draw ${exp.drawCount || 3} destination tickets`,
       }, [
         h('span', { className: 'm-card-lbl', textContent: 'TKTS' }),
         h('span', { className: 'm-card-count', textContent: `${state.ticketDeck.length}` }),
       ])
     );
+
+    if (map.stationsEnabled) {
+      const legalCities =
+        isHuman && state.phase === 'playing' && state.subPhase === 'turn_start'
+          ? getLegalStationCityIds(state, state.currentPlayerIndex)
+          : [];
+      const stnCost = cp ? getStationCost(cp) : 1;
+      const stnDisabled = !isHuman || state.phase !== 'playing' || state.subPhase !== 'turn_start' || legalCities.length === 0;
+      marketRow.append(
+        h('button', {
+          className: `m-card action-btn-station${stnDisabled ? ' is-disabled' : ''}`,
+          'aria-disabled': stnDisabled ? 'true' : null,
+          onClick: () => {
+            if (stnDisabled) {
+              if (cp && (cp.stationsLeft || 0) <= 0) showToast('No stations left to build', 'info', 1800);
+              else if (cp && getStationPaymentOptions(cp.hand, cp).length === 0) {
+                showToast(`Need ${stnCost} matching card(s) to build a station`, 'info', 2000);
+              }
+              return;
+            }
+            selectedStationCityId = null;
+            activeModal = 'station';
+            renderOverlays();
+          },
+          title: `Build Train Station (${cp?.stationsLeft || 0} left · costs ${stnCost} matching card(s))`,
+        }, [
+          h('span', { className: 'm-card-lbl', textContent: '🏛STN' }),
+          h('span', { className: 'm-card-count', textContent: `${cp?.stationsLeft || 0}·${stnCost}c` }),
+        ])
+      );
+    }
 
     // Hand strip (tap any color to highlight matching routes)
     const handRow = h('div', { className: 'hand-strip' });
@@ -1225,6 +1513,7 @@ export function createUI(root, { prefsRef, audio }) {
         },
       }, [
         h('span', { className: 'mt-status', textContent: done ? '✓' : '◎' }),
+        t.isLong ? h('span', { className: 'ticket-long-badge', textContent: 'LONG' }) : null,
         h('span', { className: 'mt-route', textContent: `${cityName(t.from)} → ${cityName(t.to)}` }),
         h('span', { className: `mt-pts${done ? ' is-done' : ''}`, textContent: done ? `+${t.points}` : `${t.points}` }),
       ]);
@@ -1296,6 +1585,19 @@ export function createUI(root, { prefsRef, audio }) {
       screen === 'game' &&
       state &&
       isHumanInteractiveTurn() &&
+      state.phase === 'playing' &&
+      state.subPhase === 'resolving_tunnel' &&
+      state.pendingTunnel
+    ) {
+      gameView.setAttribute('aria-hidden', 'true');
+      overlayLayerEl.append(renderTunnelResolutionModal());
+      return;
+    }
+
+    if (
+      screen === 'game' &&
+      state &&
+      isHumanInteractiveTurn() &&
       (state.phase === 'initial_tickets' || state.subPhase === 'choosing_tickets') &&
       !peekMapActive &&
       !activeModal
@@ -1320,6 +1622,7 @@ export function createUI(root, { prefsRef, audio }) {
       resetRestartConfirm();
       activeModal = null;
       selectedRouteId = null;
+      selectedStationCityId = null;
       expandAllClaimOptions = false;
       renderMapOverlay();
       renderOverlays();
@@ -1327,6 +1630,7 @@ export function createUI(root, { prefsRef, audio }) {
 
     let content = null;
     if (activeModal === 'claim') content = renderClaimSheet(close);
+    else if (activeModal === 'station') content = renderStationModal(close);
     else if (activeModal === 'scoreboard') content = renderScoreboardModal(close);
     else if (activeModal === 'menu') content = renderMenuModal(close);
     else if (activeModal === 'rules') content = renderRulesModal(close);
@@ -1351,11 +1655,13 @@ export function createUI(root, { prefsRef, audio }) {
   }
 
   function renderTicketSelectionModal() {
+    const exp = activeExpansion();
     const isInitial = state.phase === 'initial_tickets';
-    const minKeep = Math.min(isInitial ? 2 : 1, state.pendingTickets.length);
+    const rawMinKeep = isInitial ? (exp.initialMinKeep ?? 2) : (exp.drawMinKeep ?? 1);
+    const minKeep = Math.min(rawMinKeep, state.pendingTickets.length);
     const cp = currentPlayer();
     const keptCount = pendingTicketSelection.size;
-    const playerRoutes = getPlayerRoutes(state, state.currentPlayerIndex);
+    const playerRoutes = getPlayerEffectiveRoutes(state, state.currentPlayerIndex);
 
     const list = h('div', { className: 'ticket-list' }, state.pendingTickets.map((t, idx) => {
       const selected = pendingTicketSelection.has(t.id);
@@ -1371,12 +1677,18 @@ export function createUI(root, { prefsRef, audio }) {
         h('div', { className: 't-route' }, [
           h('span', { className: 't-check', textContent: selected ? '✓' : '' }),
           h('span', { className: `t-num${alreadyDone ? ' is-done' : ''}`, textContent: String(idx + 1) }),
+          t.isLong ? h('span', { className: 'ticket-long-badge', textContent: 'LONG' }) : null,
           h('span', { className: 't-cities', textContent: `${cityName(t.from)} → ${cityName(t.to)}` }),
           alreadyDone ? h('span', { className: 't-done-badge', textContent: 'Already done!' }) : null,
         ]),
         h('span', { className: `t-pts${alreadyDone ? ' is-done' : ''}`, textContent: `+${t.points}` }),
       ]);
     }));
+
+    const removedNote =
+      isInitial && exp.unkeptInitialToBottom === false
+        ? h('p', { className: 'label-muted', textContent: 'Unkept starting tickets are removed from the game.' })
+        : null;
 
     return h('div', { className: 'modal-backdrop' }, [
       h('div', { className: 'modal-card' }, [
@@ -1396,6 +1708,7 @@ export function createUI(root, { prefsRef, audio }) {
             textContent: 'Peek Map',
           }),
         ]),
+        removedNote,
         list,
         h('button', {
           className: 'btn btn-brass btn-block',
@@ -1404,6 +1717,172 @@ export function createUI(root, { prefsRef, audio }) {
           textContent: `Keep ${keptCount} Ticket${keptCount === 1 ? '' : 's'}`,
         }),
       ]),
+    ]);
+  }
+
+  function renderTunnelResolutionModal() {
+    const pt = state.pendingTunnel;
+    const map = activeMap();
+    const route = map.routeById[pt.routeId];
+    const baseColor = pt.chosen.baseColor;
+
+    const revealedRow = h(
+      'div',
+      { className: 'tunnel-reveal-row' },
+      pt.revealed.map((card) => {
+        const meta = COLOR_META[card];
+        const isMatch = baseColor === 'wild' ? card === 'wild' : (card === baseColor || card === 'wild');
+        return h(
+          'div',
+          {
+            className: `tunnel-card-chip${card === 'wild' ? ' is-wild' : ''}${isMatch ? ' is-match' : ''}`,
+            style: card === 'wild' ? null : { backgroundColor: meta.hex, color: meta.textHex, borderColor: meta.dark },
+          },
+          [
+            h('span', { style: { fontSize: '18px' }, textContent: meta.symbol }),
+            h('span', { textContent: meta.short || meta.label }),
+            isMatch ? h('span', { className: 'tunnel-match-tag', textContent: 'MATCH' }) : null,
+          ]
+        );
+      })
+    );
+
+    const extraBtns = [];
+    if (pt.extraPaymentOptions.length > 0) {
+      for (const opt of pt.extraPaymentOptions) {
+        const baseMeta = COLOR_META[opt.baseColor];
+        const labelParts = [];
+        if (opt.colorCount > 0) labelParts.push(`${opt.colorCount} ${baseMeta.short || baseMeta.label}`);
+        if (opt.wildCount > 0) labelParts.push(`${opt.wildCount} Loco`);
+        extraBtns.push(
+          h('button', {
+            className: 'btn payment-btn',
+            onClick: () => handleTunnelResolve(true, opt),
+          }, [
+            renderMiniCardStack(opt.baseColor, opt.colorCount, opt.wildCount),
+            h('span', { className: 'pay-text', textContent: `Pay +${pt.extraNeeded} & Claim (${labelParts.join(' + ')})` }),
+          ])
+        );
+      }
+    } else {
+      extraBtns.push(
+        h('div', {
+          className: 'sheet-notice',
+          textContent: `You do not have ${pt.extraNeeded} extra matching card(s) to finish this tunnel.`,
+        })
+      );
+    }
+
+    extraBtns.push(
+      h('button', {
+        className: 'btn btn-danger btn-block',
+        onClick: () => handleTunnelResolve(false),
+        textContent: 'Abort Tunnel (Keep All Cards & End Turn)',
+      })
+    );
+
+    return h('div', { className: 'modal-backdrop' }, [
+      h('div', { className: 'modal-card' }, [
+        h('div', { className: 'modal-head' }, [
+          h('div', {}, [
+            h('h2', { textContent: `Tunnel Check · ${cityName(route.from)} ↔ ${cityName(route.to)}` }),
+            h('p', { className: 'label-muted', textContent: `Flipped ${pt.revealed.length} card(s) · Requires +${pt.extraNeeded} extra card(s)` }),
+          ]),
+        ]),
+        revealedRow,
+        h('div', { className: 'payment-list' }, extraBtns),
+      ]),
+    ]);
+  }
+
+  function renderStationModal(close) {
+    const map = activeMap();
+    const cp = currentPlayer();
+    const cost = getStationCost(cp);
+    const legalCities = getLegalStationCityIds(state, state.currentPlayerIndex);
+    const payOpts = getStationPaymentOptions(cp.hand, cp);
+
+    const incompleteEndpoints = new Set();
+    const doneSet = new Set(cp.completedTicketIds || []);
+    for (const t of cp.tickets) {
+      if (!doneSet.has(t.id)) {
+        incompleteEndpoints.add(t.from);
+        incompleteEndpoints.add(t.to);
+      }
+    }
+
+    const cityScore = (cid) => {
+      const touchesOpp = map.routes.some(
+        (r) =>
+          (r.from === cid || r.to === cid) &&
+          state.claimedBy[r.id] !== undefined &&
+          state.claimedBy[r.id] !== state.currentPlayerIndex &&
+          !state.bulletBuiltByRoute?.[r.id]
+      );
+      const nearTicket = incompleteEndpoints.has(cid);
+      return (nearTicket && touchesOpp ? 3 : touchesOpp ? 2 : nearTicket ? 1 : 0);
+    };
+
+    const sortedCities = legalCities
+      .slice()
+      .sort((a, b) => cityScore(b) - cityScore(a) || cityName(a).localeCompare(cityName(b)));
+
+    if (!selectedStationCityId || !legalCities.includes(selectedStationCityId)) {
+      selectedStationCityId = sortedCities[0] || null;
+    }
+
+    const cityGrid = h(
+      'div',
+      { className: 'station-city-grid' },
+      sortedCities.map((cid) => {
+        const rec = cityScore(cid) >= 1;
+        return h('button', {
+          className: `station-city-btn${selectedStationCityId === cid ? ' is-selected' : ''}`,
+          onClick: () => {
+            selectedStationCityId = cid;
+            renderOverlays();
+          },
+        }, [
+          h('span', { textContent: cityName(cid) }),
+          rec ? h('span', { className: 'station-rec-tag', textContent: cityScore(cid) === 3 ? 'Best' : 'Near ticket' }) : null,
+        ]);
+      })
+    );
+
+    const payBtns = selectedStationCityId
+      ? payOpts.map((opt) => {
+          const baseMeta = COLOR_META[opt.baseColor];
+          const labelParts = [];
+          if (opt.colorCount > 0) labelParts.push(`${opt.colorCount} ${baseMeta.short || baseMeta.label}`);
+          if (opt.wildCount > 0) labelParts.push(`${opt.wildCount} Loco`);
+          return h('button', {
+            className: 'btn payment-btn',
+            onClick: () => handleBuildStationConfirm(selectedStationCityId, opt),
+          }, [
+            renderMiniCardStack(opt.baseColor, opt.colorCount, opt.wildCount),
+            h('span', {
+              className: 'pay-text',
+              textContent: `Build in ${cityName(selectedStationCityId)} (${labelParts.join(' + ')})`,
+            }),
+          ]);
+        })
+      : [h('div', { className: 'sheet-notice', textContent: 'No unoccupied cities available.' })];
+
+    const stationNum = Math.min(3, (map.maxStations || 3) - (cp.stationsLeft || 0) + 1);
+    return h('div', { className: 'modal-card' }, [
+      h('div', { className: 'modal-head' }, [
+        h('div', {}, [
+          h('h2', { textContent: 'Build Train Station' }),
+          h('p', {
+            className: 'label-muted',
+            textContent: `Station #${stationNum}: costs ${cost} matching card(s) · ${cp.stationsLeft} left (+4 pts each unused)`,
+          }),
+        ]),
+        h('button', { className: 'btn btn-xs btn-ghost modal-close-btn', onClick: close, 'aria-label': 'Close', textContent: '✕' }),
+      ]),
+      h('div', { className: 'claim-rule-callout', textContent: 'Each station lets you borrow 1 connected opponent route at end-of-game strictly for completing Destination Tickets (never for Longest Path).' }),
+      cityGrid,
+      h('div', { className: 'payment-list' }, payBtns),
     ]);
   }
 
@@ -1426,34 +1905,84 @@ export function createUI(root, { prefsRef, audio }) {
   }
 
   function renderClaimSheet(close) {
-    const route = ROUTE_BY_ID[selectedRouteId];
+    const map = activeMap();
+    const route = map.routeById[selectedRouteId];
     if (!route) return null;
     const cp = currentPlayer();
     const ownerIdx = state.claimedBy[route.id];
     const meta = COLOR_META[route.color];
     const pts = ROUTE_POINTS[route.length] || 0;
+    const asBullet = isRouteClaimableAsBullet(state, route);
+    const builtAsBullet = Boolean(state.bulletBuiltByRoute?.[route.id]);
 
-    // Preview which uncompleted tickets claiming this route would complete
+    // Preview which uncompleted tickets claiming this route would complete (including Station borrowing)
     const completesNow = [];
     if (ownerIdx === undefined && cp && cp.type === 'human') {
       const completedSet = new Set(cp.completedTicketIds || []);
-      const hypotheticalRoutes = [...getPlayerRoutes(state, state.currentPlayerIndex), route];
-      for (const t of cp.tickets) {
-        if (!completedSet.has(t.id) && isTicketCompleted(t, hypotheticalRoutes)) {
+      const hypotheticalState = {
+        ...state,
+        claimedBy: { ...state.claimedBy, [route.id]: state.currentPlayerIndex },
+        bulletBuiltByRoute: asBullet
+          ? { ...state.bulletBuiltByRoute, [route.id]: true }
+          : state.bulletBuiltByRoute,
+      };
+      const hypEval = evaluatePlayerTickets(hypotheticalState, state.currentPlayerIndex);
+      for (const t of hypEval.completedTickets) {
+        if (!completedSet.has(t.id)) {
           completesNow.push(t);
         }
       }
     }
 
+    const callouts = [];
+    if (route.ferryLocos) {
+      callouts.push(
+        h('div', {
+          className: 'claim-rule-callout is-ferry',
+          textContent: `Ferry · Requires ${route.length} cards total (including at least ${route.ferryLocos} Locomotive(s)).`,
+        })
+      );
+    }
+    if (route.isTunnel) {
+      callouts.push(
+        h('div', {
+          className: 'claim-rule-callout',
+          textContent: 'Tunnel · Flips 3 deck cards; matching color or Loco adds extra cards (or abort & keep all cards).',
+        })
+      );
+    }
+    if (ownerIdx === undefined && asBullet) {
+      callouts.push(
+        h('div', {
+          className: 'claim-rule-callout is-bullet',
+          textContent: `Shared Bullet Line · Uses shared Bullet pool (${state.bulletTrainsLeft} left) · 0 personal trains · 0 route pts · usable by all for tickets (excluded from Longest Path).`,
+        })
+      );
+    } else if (ownerIdx === undefined && route.isBullet && !asBullet) {
+      callouts.push(
+        h('div', {
+          className: 'claim-rule-callout',
+          textContent: state.bulletTrainsLeft > 0
+            ? `Only ${state.bulletTrainsLeft} Bullet car${state.bulletTrainsLeft === 1 ? '' : 's'} left (needs ${route.length}) · Claim as personal gray route (+${pts} pts).`
+            : `Bullet pool empty · Claim as personal gray route (+${pts} pts).`,
+        })
+      );
+    }
+
     let body;
     if (ownerIdx !== undefined) {
       const owner = state.players[ownerIdx];
-      body = h('div', { className: 'sheet-notice', textContent: `Claimed by ${owner.name}.` });
+      body = h('div', {
+        className: 'sheet-notice',
+        textContent: builtAsBullet
+          ? `Shared Bullet Line (built by ${owner.name}) — usable by every player for tickets.`
+          : `Claimed by ${owner.name}.`,
+      });
     } else if (state.subPhase !== 'turn_start') {
       body = h('div', { className: 'sheet-notice', textContent: 'You’re mid-draw (1/2) — pick one more card first.' });
-    } else if (cp.trains < route.length) {
+    } else if (!asBullet && cp.trains < route.length) {
       body = h('div', { className: 'sheet-notice', textContent: `Need ${route.length} trains — you have ${cp.trains} left.` });
-    } else if (isDoubleRouteBlocked(route, ROUTES, state.claimedBy, state.currentPlayerIndex, state.players.length)) {
+    } else if (isDoubleRouteBlocked(route, map.routes, state.claimedBy, state.currentPlayerIndex, state.players.length)) {
       body = h('div', {
         className: 'sheet-notice',
         textContent: state.players.length <= 3
@@ -1470,11 +1999,12 @@ export function createUI(root, { prefsRef, audio }) {
         const fillStyle = isBlack
           ? { width: `${pct}%`, backgroundColor: '#6b7a90', boxShadow: 'inset 0 0 0 1px #c8d3e2' }
           : { width: `${pct}%`, backgroundColor: pMeta.hex };
+        const missingLocos = route.ferryLocos ? Math.max(0, route.ferryLocos - (prog.wildAvail || 0)) : 0;
+        const needText = route.ferryLocos && missingLocos > 0
+          ? `Need ${route.length} cards total (including ${route.ferryLocos} Locomotive(s); ${prog.wildAvail || 0}/${route.ferryLocos} in hand)`
+          : `Need ${route.length} ${route.color === 'gray' ? 'matching' : meta.label} cards`;
         body = h('div', { className: 'progress-box' }, [
-          h('div', {
-            className: 'progress-title',
-            textContent: `Need ${route.length} ${route.color === 'gray' ? 'matching' : meta.label} cards`,
-          }),
+          h('div', { className: 'progress-title', textContent: needText }),
           h('div', { className: 'progress-track' }, [
             h('div', { className: `progress-fill${isBlack ? ' is-black' : ''}`, style: fillStyle }),
           ]),
@@ -1537,6 +2067,8 @@ export function createUI(root, { prefsRef, audio }) {
         ))
       : null;
 
+    const headerPts = asBullet ? `Shared Bullet · +${route.length} track` : `+${pts} pts`;
+
     return h('div', { className: 'sheet-card' }, [
       h('div', { className: 'modal-head' }, [
         h('div', {}, [
@@ -1547,27 +2079,36 @@ export function createUI(root, { prefsRef, audio }) {
               style: { backgroundColor: meta.hex, color: meta.textHex },
               textContent: `${meta.symbol} ${meta.label}`,
             }),
-            ` · ${route.length} trains · +${pts} pts`,
+            ` · ${route.length} ${asBullet ? 'bullet' : 'trains'} · ${headerPts}`,
           ]),
         ]),
         h('button', { className: 'btn btn-xs btn-ghost modal-close-btn', onClick: close, 'aria-label': 'Close', textContent: '✕' }),
       ]),
+      ...callouts,
       ticketPreview,
       body,
     ]);
   }
 
   function renderScoreboardModal(close) {
-    const rows = state.players.map((p, idx) =>
-      h('div', { className: `score-row${idx === state.currentPlayerIndex ? ' is-turn' : ''}` }, [
+    const map = activeMap();
+    const exp = activeExpansion();
+    const rows = state.players.map((p, idx) => {
+      const extras = [];
+      if (map.stationsEnabled) extras.push(`🏛 ${p.stationsLeft}`);
+      if (map.bulletEnabled) extras.push(`🚅 ${p.bulletContribution || 0}`);
+      return h('div', { className: `score-row${idx === state.currentPlayerIndex ? ' is-turn' : ''}` }, [
         h('span', { className: 'p-swatch', style: { backgroundColor: p.colorHex } }),
         h('div', { className: 'sr-main' }, [
           h('strong', { textContent: `${p.name}${p.type === 'ai' ? ' · AI' : ''}` }),
-          h('span', { className: 'label-muted', textContent: `🚂 ${p.trains} left · ${p.hand.length} cards · ${p.tickets.length} tickets` }),
+          h('span', {
+            className: 'label-muted',
+            textContent: `🚂 ${p.trains} left · ${p.hand.length} cards · ${p.tickets.length} tickets${extras.length ? ` · ${extras.join(' · ')}` : ''}`,
+          }),
         ]),
         h('span', { className: 'sr-pts', textContent: `${p.score} pts` }),
-      ])
-    );
+      ]);
+    });
 
     const logItems = state.log.slice(0, 16).map((entry) =>
       h('li', { className: 'log-item' }, [
@@ -1578,7 +2119,10 @@ export function createUI(root, { prefsRef, audio }) {
 
     return h('div', { className: 'modal-card' }, [
       h('div', { className: 'modal-head' }, [
-        h('h2', { textContent: 'Scoreboard' }),
+        h('div', {}, [
+          h('h2', { textContent: 'Scoreboard' }),
+          h('p', { className: 'label-muted', textContent: `${map.name} · ${exp.name}${map.bulletEnabled ? ` · ${state.bulletTrainsLeft} Bullet cars left` : ''}` }),
+        ]),
         h('button', { className: 'btn btn-xs btn-ghost', onClick: close, textContent: '✕' }),
       ]),
       h('div', { className: 'score-list' }, rows),
@@ -1589,9 +2133,14 @@ export function createUI(root, { prefsRef, audio }) {
 
   function renderMenuModal(close) {
     const prefs = prefsRef.current;
+    const map = activeMap();
+    const exp = activeExpansion();
     return h('div', { className: 'modal-card' }, [
       h('div', { className: 'modal-head' }, [
-        h('h2', { textContent: 'Options' }),
+        h('div', {}, [
+          h('h2', { textContent: 'Options' }),
+          h('p', { className: 'label-muted', textContent: `${map.name} · ${exp.name}` }),
+        ]),
         h('button', { className: 'btn btn-xs btn-ghost', onClick: close, textContent: '✕' }),
       ]),
       h('div', { className: 'menu-toggles' }, [
@@ -1635,7 +2184,11 @@ export function createUI(root, { prefsRef, audio }) {
             }
             resetRestartConfirm();
             clearGameState();
-            startNewGame(state.players.map((p) => ({ name: p.name, type: p.type, difficulty: p.difficulty, colorId: p.colorId })));
+            startNewGame(
+              state.players.map((p) => ({ name: p.name, type: p.type, difficulty: p.difficulty, colorId: p.colorId })),
+              state.mapId,
+              state.expansionId
+            );
           },
           textContent: restartConfirmActive ? 'Tap again to restart' : 'Restart Match',
         }),
@@ -1644,36 +2197,85 @@ export function createUI(root, { prefsRef, audio }) {
   }
 
   function renderGameOverModal() {
-    const { standings } = state.results;
-    const winner = standings[0];
+    const map = activeMap();
+    const exp = activeExpansion();
+    const bonusCfg = exp.bonuses || {};
+    const { standings, winnerIndices = [] } = state.results;
+    const winnerNames = standings.filter((s) => winnerIndices.includes(s.playerIndex)).map((s) => s.name);
+    const bannerTitle = winnerNames.length > 1 ? `Tie: ${winnerNames.join(' & ')}!` : `${winnerNames[0] || standings[0].name} wins!`;
 
-    const table = h('div', { className: 'results-list' }, standings.map((s, rank) =>
-      h('div', { className: `result-card${rank === 0 ? ' is-winner' : ''}` }, [
+    const isSameTie = (a, b) =>
+      a && b &&
+      a.totalScore === b.totalScore &&
+      a.completedTickets.length === b.completedTickets.length &&
+      (!map.stationsEnabled || a.stationsLeft === b.stationsLeft) &&
+      (!bonusCfg.longestPath || a.hasLongestPath === b.hasLongestPath) &&
+      (!map.bulletEnabled || a.bulletContribution === b.bulletContribution);
+
+    let prevRow = null;
+    let displayRank = 0;
+    const table = h('div', { className: 'results-list' }, standings.map((s, idx) => {
+      if (!isSameTie(prevRow, s)) displayRank = idx + 1;
+      prevRow = s;
+      const isWinner = winnerIndices.includes(s.playerIndex);
+      const chips = [
+        h('span', { textContent: `Routes +${s.routePoints}` }),
+        h('span', { className: 'txt-good', textContent: `Done +${s.completedPoints} (${s.completedTickets.length}/${s.completedTickets.length + s.failedTickets.length})` }),
+        s.failedPoints > 0
+          ? h('span', { className: 'txt-bad', textContent: `Missed −${s.failedPoints} (${s.failedTickets.length})` })
+          : h('span', { textContent: 'Missed 0' }),
+      ];
+      if (bonusCfg.longestPath) {
+        chips.push(
+          h('span', {
+            className: s.hasLongestPath ? 'txt-gold' : '',
+            textContent: `Longest ${s.longestPathLength} (${s.hasLongestPath ? `+${bonusCfg.longestPath}` : '0'})`,
+          })
+        );
+      }
+      if (bonusCfg.mostTickets) {
+        chips.push(
+          h('span', {
+            className: s.hasMostTickets ? 'txt-gold' : '',
+            textContent: `Most Tkts (${s.hasMostTickets ? `+${bonusCfg.mostTickets}` : '0'})`,
+          })
+        );
+      }
+      if (map.stationsEnabled) {
+        const borrowedNote = s.borrowedRouteIds?.length ? ` · borrowed ${s.borrowedRouteIds.length}` : '';
+        chips.push(
+          h('span', {
+            className: s.unusedStationBonus > 0 ? 'txt-gold' : '',
+            textContent: `Stations +${s.unusedStationBonus} (${s.stationsLeft} unused${borrowedNote})`,
+          })
+        );
+      }
+      if (map.bulletEnabled) {
+        const sign = s.bulletBonus > 0 ? `+${s.bulletBonus}` : s.bulletBonus < 0 ? `−${Math.abs(s.bulletBonus)}` : '0';
+        const rankLabel = s.bulletRank ? `#${s.bulletRank} · ` : '';
+        chips.push(
+          h('span', {
+            className: s.bulletBonus > 0 ? 'txt-gold' : s.bulletBonus < 0 ? 'txt-bad' : '',
+            textContent: `Bullet ${sign} (${rankLabel}contrib ${s.bulletContribution})`,
+          })
+        );
+      }
+      return h('div', { className: `result-card${isWinner ? ' is-winner' : ''}` }, [
         h('div', { className: 'rc-top' }, [
-          h('span', { className: 'rc-rank', textContent: `#${rank + 1}` }),
+          h('span', { className: 'rc-rank', textContent: `#${displayRank}` }),
           h('span', { className: 'p-swatch', style: { backgroundColor: s.colorHex } }),
           h('strong', { className: 'rc-name', textContent: s.name }),
           h('span', { className: 'rc-total', textContent: `${s.totalScore} pts` }),
         ]),
-        h('div', { className: 'rc-breakdown' }, [
-          h('span', { textContent: `Routes +${s.routePoints}` }),
-          h('span', { className: 'txt-good', textContent: `Done +${s.completedPoints} (${s.completedTickets.length})` }),
-          s.failedPoints > 0
-            ? h('span', { className: 'txt-bad', textContent: `Missed −${s.failedPoints} (${s.failedTickets.length})` })
-            : h('span', { textContent: 'Missed 0' }),
-          h('span', {
-            className: s.hasLongestPath ? 'txt-gold' : '',
-            textContent: `Longest ${s.longestPathLength} (${s.hasLongestPath ? '+10' : '0'})`,
-          }),
-        ]),
-      ])
-    ));
+        h('div', { className: 'rc-breakdown' }, chips),
+      ]);
+    }));
 
     return h('div', { className: 'modal-backdrop' }, [
       h('div', { className: 'modal-card modal-results' }, [
         h('div', { className: 'winner-banner' }, [
-          h('div', { className: 'wb-label', textContent: 'FINAL SCORES' }),
-          h('h2', { textContent: `${winner.name} wins!` }),
+          h('div', { className: 'wb-label', textContent: `${map.name.toUpperCase()} · ${exp.name.toUpperCase()}` }),
+          h('h2', { textContent: bannerTitle }),
         ]),
         table,
         h('div', { className: 'modal-actions-row' }, [
@@ -1696,7 +2298,9 @@ export function createUI(root, { prefsRef, audio }) {
                   type: p.type,
                   difficulty: p.difficulty,
                   colorId: p.colorId,
-                }))
+                })),
+                state.mapId,
+                state.expansionId
               ),
             textContent: 'Play Again',
           }),
@@ -1706,20 +2310,84 @@ export function createUI(root, { prefsRef, audio }) {
   }
 
   function renderRulesModal(close) {
+    const map = screen === 'game' && state ? getStateMap(state) : getMap(selectedMapId);
+    const exp = screen === 'game' && state ? getStateExpansion(state) : getExpansion(selectedMapId, selectedExpansionId);
+    const bonusCfg = exp.bonuses || {};
+
+    const startLine =
+      exp.ticketDeckMode === 'long_plus_regular'
+        ? `Start: ${map.startingTrains} trains, 4 cards, ${exp.initialLongDraw} Long + ${exp.initialRegularDraw} Regular tickets (keep ≥ ${exp.initialMinKeep}; unkept removed).`
+        : `Start: ${map.startingTrains} trains, 4 cards, ${exp.initialDraw} tickets (keep ≥ ${exp.initialMinKeep}).`;
+
+    const bonusList = [];
+    if (bonusCfg.longestPath) bonusList.push(`Longest Continuous Path: +${bonusCfg.longestPath}`);
+    if (bonusCfg.mostTickets) bonusList.push(`Most Completed Tickets: +${bonusCfg.mostTickets}`);
+    if (map.stationsEnabled) bonusList.push(`Unused Stations: +${map.stationUnusedPoints ?? 4} each`);
+    if (bonusCfg.bulletRanking) bonusList.push(`Bullet Track Ranking: up to +25 (${BULLET_ZERO_PENALTY} for 0)`);
+
+    const items = [
+      h('li', { textContent: startLine }),
+      h('li', { textContent: `Each turn, do ONE: draw 2 cards, claim 1 route, draw ${exp.drawCount} tickets (keep ≥ ${exp.drawMinKeep})${map.stationsEnabled ? ', or build 1 station' : ''}.` }),
+      h('li', { textContent: 'Face-up Wild Locomotives count as your full turn. 3+ face-up Locomotives auto-flush the market.' }),
+      h('li', { textContent: `Route points: 1→1 · 2→2 · 3→4 · 4→7 · 5→10 · 6→15${map.showLength8Legend ? ' · 8→21' : ''}.` }),
+      h('li', { textContent: 'Double routes allow only 1 track in 2–3 player matches; in 4–5 player matches two different players may claim both tracks (never the same player).' }),
+    ];
+
+    if (map.stationsEnabled) {
+      items.push(h('li', { textContent: 'Ferries require Locomotive(s) for each wave/star slot. Tunnels flip 3 deck cards — matching color or Loco adds extra cost (or abort and keep all cards).' }));
+      items.push(h('li', { textContent: 'Stations (max 3): cost 1, 2, then 3 matching cards in unoccupied cities. Each lets you borrow 1 connected opponent route for tickets only (never Longest Path).' }));
+    }
+
+    if (map.bulletEnabled) {
+      items.push(h('li', { textContent: `Shared Bullet Pool (${map.bulletPool} cars): Bullet lines use shared cars, score 0 route points, count toward your Bullet track, and can be used by all players for tickets (excluded from Longest Path). Once pool < route length, remaining Bullet lines play as normal personal gray routes.` }));
+      items.push(h('li', { textContent: 'Final round triggers only when BOTH at least one player has ≤ 2 personal trains AND ≤ 2 Bullet cars remain (or no Bullet route fits).' }));
+    } else {
+      items.push(h('li', { textContent: 'Final round triggers when any player ends a turn with ≤ 2 trains left.' }));
+    }
+
+    if (bonusList.length > 0) {
+      items.push(h('li', { textContent: `End-game bonuses: ${bonusList.join(' · ')}.` }));
+    } else {
+      items.push(h('li', { textContent: 'End-game bonuses: None for this pack.' }));
+    }
+    items.push(h('li', { textContent: `Tiebreakers: Score → Completed tickets${map.stationsEnabled ? ' → Unused stations' : ''}${bonusCfg.longestPath ? ' → Longest Path holder' : ''}${map.bulletEnabled ? ' → Bullet contribution' : ''}.` }));
+
+    let bulletTable = null;
+    if (map.bulletEnabled) {
+      const fmt = (n) => (n > 0 ? `+${n}` : String(n));
+      bulletTable = h('table', { className: 'rules-table' }, [
+        h('thead', {}, h('tr', {}, [
+          h('th', { textContent: 'Players' }),
+          h('th', { textContent: '1st' }),
+          h('th', { textContent: '2nd' }),
+          h('th', { textContent: '3rd' }),
+          h('th', { textContent: '4th' }),
+          h('th', { textContent: '5th' }),
+          h('th', { textContent: '0' }),
+        ])),
+        h('tbody', {}, [2, 3, 4, 5].map((cnt) => {
+          const row = BULLET_BONUS_TABLES[cnt];
+          return h('tr', {}, [
+            h('td', { textContent: `${cnt}P` }),
+            ...[0, 1, 2, 3, 4].map((i) => h('td', { textContent: i < row.length ? fmt(row[i]) : '—' })),
+            h('td', { textContent: fmt(BULLET_ZERO_PENALTY) }),
+          ]);
+        })),
+      ]);
+    }
+
     return h('div', { className: 'modal-card' }, [
       h('div', { className: 'modal-head' }, [
-        h('h2', { textContent: 'Quick Guide' }),
+        h('div', {}, [
+          h('h2', { textContent: 'Quick Guide' }),
+          h('p', { className: 'label-muted', textContent: `${map.name} · ${exp.name}` }),
+        ]),
         h('button', { className: 'btn btn-xs btn-ghost', onClick: close, textContent: '✕' }),
       ]),
       h('div', { className: 'rules-body' }, [
-        h('p', { textContent: 'Connect the cities on your secret tickets and claim long routes for the highest score.' }),
-        h('ul', {}, [
-          h('li', { textContent: 'Each turn, do ONE: draw 2 cards, claim 1 route, or draw 3 tickets (keep ≥ 1).' }),
-          h('li', { textContent: 'Face-up Wild Locomotives count as your full turn. 3+ face-up Locomotives auto-flush the market.' }),
-          h('li', { textContent: 'Route points: 1→1 · 2→2 · 3→4 · 4→7 · 5→10 · 6→15.' }),
-          h('li', { textContent: 'Gray routes accept any single color. Wild Locomotives match any color.' }),
-          h('li', { textContent: 'Final round triggers at ≤ 2 trains left (45 start). Longest Path adds +10.' }),
-        ]),
+        h('p', { textContent: exp.summary }),
+        h('ul', {}, items),
+        bulletTable,
       ]),
     ]);
   }
@@ -1870,14 +2538,26 @@ export function createUI(root, { prefsRef, audio }) {
     const body = h('main', { className: 'calc-body' });
 
     const standings = computeCalcStandings(calcState);
-    const topScore = standings[0]?.totalScore ?? 0;
-    const winners = standings.filter((s) => s.totalScore === topScore);
-    const winnerLabel =
-      topScore === 0 && standings.every((s) => s.trainsUsed === 0 && s.completedTickets.length === 0 && s.failedTickets.length === 0)
-        ? 'Start adding routes & tickets'
-        : winners.length > 1
-          ? `Tie: ${winners.map((w) => w.name).join(' & ')}`
-          : `${winners[0].name} leads!`;
+    const isEmpty = standings.every(
+      (s) => s.trainsUsed === 0 && s.completedTickets.length === 0 && s.failedTickets.length === 0 && s.stationBonus === 0 && s.longestBonus === 0
+    );
+    const calcWinnerIndices = getCalcWinnerIndices(standings);
+    const winners = standings.filter((s) => calcWinnerIndices.includes(s.playerIndex));
+    const winnerLabel = isEmpty
+      ? 'Start adding routes & tickets'
+      : winners.length > 1
+        ? `Tie: ${winners.map((w) => w.name).join(' & ')}`
+        : `${winners[0].name} leads!`;
+
+    const isSameCalcTie = (a, b) =>
+      a && b &&
+      a.totalScore === b.totalScore &&
+      a.completedTickets.length === b.completedTickets.length &&
+      a.stations === b.stations &&
+      a.longestPath === b.longestPath;
+
+    let prevCalcRow = null;
+    let calcDisplayRank = 0;
 
     const standingsPane = h(
       'div',
@@ -1887,9 +2567,12 @@ export function createUI(root, { prefsRef, audio }) {
           h('div', { className: 'wb-label', textContent: 'TABLETOP STANDINGS' }),
           h('h2', { textContent: winnerLabel }),
         ]),
-        h('div', { className: 'results-list' }, standings.map((s, rank) =>
-          h('button', {
-            className: `result-card calc-standing-card${rank === 0 && s.totalScore > 0 ? ' is-winner' : ''}`,
+        h('div', { className: 'results-list' }, standings.map((s, idx) => {
+          if (!isSameCalcTie(prevCalcRow, s)) calcDisplayRank = idx + 1;
+          prevCalcRow = s;
+          const isWinner = !isEmpty && calcWinnerIndices.includes(s.playerIndex);
+          return h('button', {
+            className: `result-card calc-standing-card${isWinner ? ' is-winner' : ''}`,
             onClick: () => {
               calcState.activePlayerIndex = s.playerIndex;
               calcTab = 'edit';
@@ -1898,7 +2581,7 @@ export function createUI(root, { prefsRef, audio }) {
             },
           }, [
             h('div', { className: 'rc-top' }, [
-              h('span', { className: 'rc-rank', textContent: `#${rank + 1}` }),
+              h('span', { className: 'rc-rank', textContent: `#${calcDisplayRank}` }),
               h('span', { className: 'p-swatch', style: { backgroundColor: s.colorHex } }),
               h('strong', { className: 'rc-name', textContent: s.name }),
               h('span', { className: 'rc-total', textContent: `${s.totalScore} pts` }),
@@ -1912,8 +2595,8 @@ export function createUI(root, { prefsRef, audio }) {
               s.longestBonus > 0 ? h('span', { className: 'txt-gold', textContent: 'Longest +10' }) : null,
               s.stationBonus > 0 ? h('span', { className: 'txt-gold', textContent: `Stations +${s.stationBonus}` }) : null,
             ]),
-          ])
-        )),
+          ]);
+        })),
         h('p', { className: 'label-muted calc-hint', textContent: 'Tap any player card to edit their score.' }),
       ]
     );

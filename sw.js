@@ -1,4 +1,4 @@
-const CACHE_NAME = 'iron-rails-v10';
+const CACHE_NAME = 'iron-rails-v11';
 
 const PRECACHE_URLS = [
   './',
@@ -12,6 +12,10 @@ const PRECACHE_URLS = [
   './js/ui.js',
   './js/mapRenderer.js',
   './js/mapData.js',
+  './js/maps/index.js',
+  './js/maps/northAmerica.js',
+  './js/maps/europe.js',
+  './js/maps/japan.js',
   './js/gameEngine.js',
   './js/scoreCalc.js',
   './js/ai.js',

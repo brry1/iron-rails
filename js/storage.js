@@ -5,7 +5,7 @@
 import { serializeState, deserializeState } from './gameEngine.js';
 import { serializeCalcState, deserializeCalcState } from './scoreCalc.js';
 
-const SAVE_KEY = 'iron_rails_save_v3';
+const SAVE_KEY = 'iron_rails_save_v4';
 const PREFS_KEY = 'iron_rails_prefs_v2';
 const STATS_KEY = 'iron_rails_stats_v2';
 const CALC_KEY = 'iron_rails_calc_v1';

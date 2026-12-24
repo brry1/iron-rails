@@ -1,7 +1,7 @@
 {
-  "name": "Iron Rails — North America Railway Board Game",
+  "name": "Iron Rails — Railway Board Game",
   "short_name": "Iron Rails",
-  "description": "Offline-playable North America railway route-building board game.",
+  "description": "Offline-playable railway route-building board game with North America, Europe, and Japan Express maps.",
   "id": "./",
   "start_url": "./index.html",
   "scope": "./",

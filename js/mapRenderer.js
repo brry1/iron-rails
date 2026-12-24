@@ -1,13 +1,13 @@
 /**
- * Iron Rails — Interactive SVG North America Map Renderer & Gesture Controller
- * - Boutique cartographic North America atlas theme
+ * Iron Rails — Interactive Multi-Map SVG Renderer & Gesture Controller
+ * - Boutique cartographic atlas theme (North America, Europe, Japan Express)
  * - High-contrast geometric symbols on every colored route segment (including gray rail ties)
  * - Selected route highlight glow while confirmation modal is open
  * - Floating animated score popup (+7) when a route is claimed
  * - 1-finger pan (>8px drag threshold), 2-finger pinch zoom, wheel zoom, double-tap fit/zoom
  */
 
-import { MAP_VIEWBOX, LANDMASS_PATHS, CITIES, CITY_BY_ID, ROUTES } from './mapData.js';
+import { getMap } from './mapData.js';
 import { COLOR_META } from './gameEngine.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -24,9 +24,9 @@ function el(tag, attrs = {}, parent = null) {
   return node;
 }
 
-function routeCurvePoints(route) {
-  const a = CITY_BY_ID[route.from];
-  const b = CITY_BY_ID[route.to];
+function routeCurvePoints(cityById, route) {
+  const a = cityById[route.from];
+  const b = cityById[route.to];
   const dx = b.x - a.x;
   const dy = b.y - a.y;
   const dist = Math.hypot(dx, dy) || 1;
@@ -69,14 +69,21 @@ function quadLength(p0, p1, p2) {
   return len;
 }
 
-export function createMapRenderer(container, { onRouteTap, getPrefs }) {
+export function createMapRenderer(container, { mapDef, onRouteTap, getPrefs }) {
+  const map = mapDef || getMap('north_america');
+  const MAP_VIEWBOX = map.viewBox || { width: 1000, height: 620 };
+  const LANDMASS_PATHS = map.landmassPaths;
+  const CITIES = map.cities;
+  const CITY_BY_ID = map.cityById;
+  const ROUTES = map.routes;
+
   const svg = el(
     'svg',
     {
       viewBox: `0 0 ${MAP_VIEWBOX.width} ${MAP_VIEWBOX.height}`,
       class: 'map-svg',
       role: 'img',
-      'aria-label': 'Stylized North America Railway Map',
+      'aria-label': `Stylized ${map.name} Railway Map`,
     },
     container
   );
@@ -143,22 +150,25 @@ export function createMapRenderer(container, { onRouteTap, getPrefs }) {
     el('line', { x1: 14, y1: y, x2: 986, y2: y }, gridGroup);
   }
 
-  // Layer 2: North America full-bleed atlas landmasses, terrain washes, borders, lakes, compass, legend
+  // Layer 2: Atlas landmasses, islands, terrain washes, borders, lakes, compass, legend
   const landLayer = el('g', { class: 'layer-land' }, boardInterior);
 
-  // Neighboring landmasses (Canada north & Mexico south)
-  el(
-    'path',
-    { d: LANDMASS_PATHS.canadaNorth, fill: 'url(#neighborGrad)', stroke: '#9b8a6c', 'stroke-width': 1.2, 'stroke-linejoin': 'round' },
-    landLayer
-  );
-  el(
-    'path',
-    { d: LANDMASS_PATHS.mexicoSouth, fill: 'url(#neighborGrad)', stroke: '#9b8a6c', 'stroke-width': 1.2, 'stroke-linejoin': 'round' },
-    landLayer
-  );
+  if (LANDMASS_PATHS.canadaNorth) {
+    el(
+      'path',
+      { d: LANDMASS_PATHS.canadaNorth, fill: 'url(#neighborGrad)', stroke: '#9b8a6c', 'stroke-width': 1.2, 'stroke-linejoin': 'round' },
+      landLayer
+    );
+  }
+  if (LANDMASS_PATHS.mexicoSouth) {
+    el(
+      'path',
+      { d: LANDMASS_PATHS.mexicoSouth, fill: 'url(#neighborGrad)', stroke: '#9b8a6c', 'stroke-width': 1.2, 'stroke-linejoin': 'round' },
+      landLayer
+    );
+  }
 
-  // Coastal watercolor halo around main continent
+  // Coastal watercolor halo around main continent & islands
   el(
     'path',
     {
@@ -170,58 +180,80 @@ export function createMapRenderer(container, { onRouteTap, getPrefs }) {
     },
     landLayer
   );
+  if (Array.isArray(LANDMASS_PATHS.islands)) {
+    for (const isl of LANDMASS_PATHS.islands) {
+      el('path', { d: isl, fill: 'none', stroke: 'rgba(96, 134, 146, 0.30)', 'stroke-width': 6, 'stroke-linejoin': 'round' }, landLayer);
+    }
+  }
 
-  // Main continent parchment & Long Island
   el(
     'path',
     { d: LANDMASS_PATHS.continent, fill: 'url(#landGrad)', stroke: '#867456', 'stroke-width': 1.8, 'stroke-linejoin': 'round' },
     landLayer
   );
-  el(
-    'path',
-    { d: LANDMASS_PATHS.longIsland, fill: 'url(#landGrad)', stroke: '#867456', 'stroke-width': 1.1 },
-    landLayer
-  );
+  if (LANDMASS_PATHS.longIsland) {
+    el(
+      'path',
+      { d: LANDMASS_PATHS.longIsland, fill: 'url(#landGrad)', stroke: '#867456', 'stroke-width': 1.1 },
+      landLayer
+    );
+  }
+  if (Array.isArray(LANDMASS_PATHS.islands)) {
+    for (const isl of LANDMASS_PATHS.islands) {
+      el('path', { d: isl, fill: 'url(#landGrad)', stroke: '#867456', 'stroke-width': 1.6, 'stroke-linejoin': 'round' }, landLayer);
+    }
+  }
 
   // Soft watercolor terrain washes clipped to continent
-  const washGroup = el('g', { 'clip-path': 'url(#continentClip)', filter: 'url(#topoBlur)' }, landLayer);
-  for (const wash of LANDMASS_PATHS.terrainWashes) {
-    el('path', { d: wash.d, fill: wash.fill, opacity: wash.opacity }, washGroup);
+  if (Array.isArray(LANDMASS_PATHS.terrainWashes) && LANDMASS_PATHS.terrainWashes.length > 0) {
+    const washGroup = el('g', { 'clip-path': 'url(#continentClip)', filter: 'url(#topoBlur)' }, landLayer);
+    for (const wash of LANDMASS_PATHS.terrainWashes) {
+      el('path', { d: wash.d, fill: wash.fill, opacity: wash.opacity }, washGroup);
+    }
   }
 
   // Hairline sepia regional/state dividers
-  const regionGroup = el('g', { stroke: 'rgba(108, 88, 60, 0.28)', 'stroke-width': 0.9, fill: 'none' }, landLayer);
-  for (const rp of LANDMASS_PATHS.subtleRegions) {
-    el('path', { d: rp }, regionGroup);
+  if (Array.isArray(LANDMASS_PATHS.subtleRegions) && LANDMASS_PATHS.subtleRegions.length > 0) {
+    const regionGroup = el('g', { stroke: 'rgba(108, 88, 60, 0.28)', 'stroke-width': 0.9, fill: 'none' }, landLayer);
+    for (const rp of LANDMASS_PATHS.subtleRegions) {
+      el('path', { d: rp }, regionGroup);
+    }
   }
 
   // Dashed international borders
-  const borderGroup = el(
-    'g',
-    { stroke: 'rgba(116, 74, 48, 0.45)', 'stroke-width': 1.2, 'stroke-dasharray': '5,3', fill: 'none' },
-    landLayer
-  );
-  for (const bp of LANDMASS_PATHS.internationalBorders) {
-    el('path', { d: bp }, borderGroup);
+  if (Array.isArray(LANDMASS_PATHS.internationalBorders) && LANDMASS_PATHS.internationalBorders.length > 0) {
+    const borderGroup = el(
+      'g',
+      { stroke: 'rgba(116, 74, 48, 0.45)', 'stroke-width': 1.2, 'stroke-dasharray': '5,3', fill: 'none' },
+      landLayer
+    );
+    for (const bp of LANDMASS_PATHS.internationalBorders) {
+      el('path', { d: bp }, borderGroup);
+    }
   }
 
   // Cartographic mountain ridge ticks
-  const mtnGroup = el(
-    'g',
-    { stroke: 'rgba(108, 86, 56, 0.36)', 'stroke-width': 1.2, fill: 'none', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' },
-    landLayer
-  );
-  for (const mp of LANDMASS_PATHS.mountains) {
-    el('path', { d: mp }, mtnGroup);
+  if (Array.isArray(LANDMASS_PATHS.mountains) && LANDMASS_PATHS.mountains.length > 0) {
+    const mtnGroup = el(
+      'g',
+      { stroke: 'rgba(108, 86, 56, 0.36)', 'stroke-width': 1.2, fill: 'none', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' },
+      landLayer
+    );
+    for (const mp of LANDMASS_PATHS.mountains) {
+      el('path', { d: mp }, mtnGroup);
+    }
   }
 
-  // Great Lakes
-  for (const lake of LANDMASS_PATHS.greatLakes) {
-    el('path', { d: lake, fill: '#9bb8c2', stroke: '#6b8c98', 'stroke-width': 1.1 }, landLayer);
+  // Inland lakes / seas
+  if (Array.isArray(LANDMASS_PATHS.greatLakes)) {
+    for (const lake of LANDMASS_PATHS.greatLakes) {
+      el('path', { d: lake, fill: '#9bb8c2', stroke: '#6b8c98', 'stroke-width': 1.1 }, landLayer);
+    }
   }
 
-  // Refined sepia-and-brass compass rose in bottom-left Pacific
-  const compass = el('g', { transform: 'translate(72, 540)', opacity: 0.72 }, landLayer);
+  // Refined sepia-and-brass compass rose
+  const compassPos = map.compassPos || { x: 72, y: 540 };
+  const compass = el('g', { transform: `translate(${compassPos.x}, ${compassPos.y})`, opacity: 0.72 }, landLayer);
   el('circle', { cx: 0, cy: 0, r: 24, fill: 'rgba(245, 238, 220, 0.45)', stroke: '#7a5d34', 'stroke-width': 1.2 }, compass);
   el('circle', { cx: 0, cy: 0, r: 19, fill: 'none', stroke: '#9b7843', 'stroke-width': 0.7, 'stroke-dasharray': '2.5,2.5' }, compass);
   el('path', { d: 'M 0 -22 L 4 -4.5 L 22 0 L 4 4.5 L 0 22 L -4 4.5 L -22 0 L -4 -4.5 Z', fill: '#7a5d34' }, compass);
@@ -242,23 +274,13 @@ export function createMapRenderer(container, { onRouteTap, getPrefs }) {
   );
   nText.textContent = 'N';
 
-  // Original compact Route Points Legend plaque in open Gulf water
-  const legend = el('g', { transform: 'translate(618, 544)' }, landLayer);
-  el(
-    'rect',
-    { x: 1.5, y: 2, width: 128, height: 50, rx: 5, fill: 'rgba(38, 28, 18, 0.22)' },
-    legend
-  );
-  el(
-    'rect',
-    { x: 0, y: 0, width: 128, height: 50, rx: 5, fill: '#f4ecda', stroke: '#9b7843', 'stroke-width': 1.4 },
-    legend
-  );
-  el(
-    'rect',
-    { x: 3, y: 3, width: 122, height: 44, rx: 3, fill: 'none', stroke: 'rgba(155, 120, 67, 0.48)', 'stroke-width': 0.8 },
-    legend
-  );
+  // Original compact Route Points Legend plaque
+  const legendPos = map.legendPos || { x: 618, y: 544 };
+  const legendH = map.showLength8Legend ? 62 : 50;
+  const legend = el('g', { transform: `translate(${legendPos.x}, ${legendPos.y})` }, landLayer);
+  el('rect', { x: 1.5, y: 2, width: 128, height: legendH, rx: 5, fill: 'rgba(38, 28, 18, 0.22)' }, legend);
+  el('rect', { x: 0, y: 0, width: 128, height: legendH, rx: 5, fill: '#f4ecda', stroke: '#9b7843', 'stroke-width': 1.4 }, legend);
+  el('rect', { x: 3, y: 3, width: 122, height: legendH - 6, rx: 3, fill: 'none', stroke: 'rgba(155, 120, 67, 0.48)', 'stroke-width': 0.8 }, legend);
   const legTitle = el(
     'text',
     {
@@ -283,6 +305,9 @@ export function createMapRenderer(container, { onRouteTap, getPrefs }) {
     { x: 64, y: 42, text: '5 → 10' },
     { x: 104, y: 42, text: '6 → 15' },
   ];
+  if (map.showLength8Legend) {
+    legendItems.push({ x: 64, y: 54, text: '8 → 21' });
+  }
   for (const item of legendItems) {
     const t = el(
       'text',
@@ -300,29 +325,28 @@ export function createMapRenderer(container, { onRouteTap, getPrefs }) {
     t.textContent = item.text;
   }
 
-  // Layer 3: Routes (inside clipped board so frame always sits cleanly on top)
+  // Layer 3: Routes
   const routesLayer = el('g', { class: 'layer-routes' }, boardInterior);
   // Layer 4: Ticket highlight arcs
   const ticketLayer = el('g', { class: 'layer-tickets', 'pointer-events': 'none' }, boardInterior);
   // Layer 5: Cities
   const citiesLayer = el('g', { class: 'layer-cities', 'pointer-events': 'none' }, boardInterior);
+  // Layer 5b: Built Train Stations
+  const stationsLayer = el('g', { class: 'layer-stations', 'pointer-events': 'none' }, boardInterior);
   // Layer 6: Labels
   const labelsLayer = el('g', { class: 'layer-labels', 'pointer-events': 'none' }, boardInterior);
   // Layer 7: Score popups
   const popupLayer = el('g', { class: 'layer-popups', 'pointer-events': 'none' }, boardInterior);
 
-  // Original Mahogany & Antique Brass Tabletop Board Frame (pointer-events none)
+  // Original Mahogany & Antique Brass Tabletop Board Frame
   const frameLayer = el('g', { class: 'layer-frame', 'pointer-events': 'none' }, camera);
   el('rect', { x: 0, y: 0, width: 1000, height: 14, fill: 'url(#frameGrad)' }, frameLayer);
   el('rect', { x: 0, y: 606, width: 1000, height: 14, fill: 'url(#frameGrad)' }, frameLayer);
   el('rect', { x: 0, y: 0, width: 14, height: 620, fill: 'url(#frameGrad)' }, frameLayer);
   el('rect', { x: 986, y: 0, width: 14, height: 620, fill: 'url(#frameGrad)' }, frameLayer);
-  // Outer dark bevel
   el('rect', { x: 0.75, y: 0.75, width: 998.5, height: 618.5, fill: 'none', stroke: '#2c100a', 'stroke-width': 1.5 }, frameLayer);
-  // Double antique brass pinstripe
   el('rect', { x: 11.5, y: 11.5, width: 977, height: 597, rx: 4, fill: 'none', stroke: '#d7b05f', 'stroke-width': 1.4 }, frameLayer);
   el('rect', { x: 14, y: 14, width: 972, height: 592, rx: 3.5, fill: 'none', stroke: '#5a3a1d', 'stroke-width': 1.1 }, frameLayer);
-  // Subtle decorative brass rivets along border every 40px
   const rivetGroup = el('g', { fill: '#d7b05f', opacity: 0.72 }, frameLayer);
   for (let rx = 50; rx <= 950; rx += 40) {
     el('circle', { cx: rx, cy: 6.5, r: 1.4 }, rivetGroup);
@@ -332,7 +356,6 @@ export function createMapRenderer(container, { onRouteTap, getPrefs }) {
     el('circle', { cx: 6.5, cy: ry, r: 1.4 }, rivetGroup);
     el('circle', { cx: 993.5, cy: ry, r: 1.4 }, rivetGroup);
   }
-  // 4 small antique brass corner medallions
   for (const [cx, cy] of [[14, 14], [986, 14], [14, 606], [986, 606]]) {
     el('circle', { cx, cy, r: 6.2, fill: '#521f16', stroke: '#d7b05f', 'stroke-width': 1.6 }, frameLayer);
     el('circle', { cx, cy, r: 2.3, fill: '#e6c576' }, frameLayer);
@@ -342,19 +365,43 @@ export function createMapRenderer(container, { onRouteTap, getPrefs }) {
   const routeMidpoints = new Map();
 
   for (const route of ROUTES) {
-    const geom = routeCurvePoints(route);
+    const geom = routeCurvePoints(CITY_BY_ID, route);
     const arcLen = quadLength(geom.p0, geom.p1, geom.p2);
     const d = `M ${geom.p0.x.toFixed(1)} ${geom.p0.y.toFixed(1)} Q ${geom.p1.x.toFixed(1)} ${geom.p1.y.toFixed(1)} ${geom.p2.x.toFixed(1)} ${geom.p2.y.toFixed(1)}`;
     routeMidpoints.set(route.id, quadPoint(geom.p0, geom.p1, geom.p2, 0.5));
 
     const g = el('g', { class: 'route-group', 'data-route-id': route.id }, routesLayer);
+
+    // Special rail bed casing for Tunnels, Ferries, and Bullet Trains
+    if (route.isTunnel) {
+      el(
+        'path',
+        {
+          d,
+          fill: 'none',
+          stroke: '#3a3028',
+          'stroke-width': 13.0,
+          'stroke-dasharray': '4.5,2.5',
+          'stroke-linecap': 'butt',
+          opacity: 0.72,
+          class: 'tunnel-casing',
+        },
+        g
+      );
+    }
+
     const railBase = el(
       'path',
       {
         d,
         fill: 'none',
-        stroke: 'rgba(42, 32, 22, 0.26)',
-        'stroke-width': 9.8,
+        stroke: route.isBullet
+          ? 'rgba(212, 162, 56, 0.58)'
+          : route.ferryLocos
+            ? 'rgba(35, 96, 134, 0.44)'
+            : 'rgba(42, 32, 22, 0.26)',
+        'stroke-width': route.isBullet ? 11.4 : 9.8,
+        'stroke-dasharray': route.ferryLocos ? '6,3' : 'none',
         'stroke-linecap': 'round',
         class: 'route-base',
       },
@@ -375,7 +422,7 @@ export function createMapRenderer(container, { onRouteTap, getPrefs }) {
     );
     const carsGroup = el('g', { class: 'route-cars' }, g);
 
-    const segLen = Math.min(18.5, Math.max(9.8, (arcLen - 22) / route.length - 2.2));
+    const segLen = Math.min(18.5, Math.max(9.2, (arcLen - 22) / route.length - 2.2));
     const usable = Math.max(arcLen - 24, route.length * 8);
     const segments = [];
 
@@ -384,6 +431,7 @@ export function createMapRenderer(container, { onRouteTap, getPrefs }) {
       const clampedT = Math.min(0.92, Math.max(0.08, t));
       const pt = quadPoint(geom.p0, geom.p1, geom.p2, clampedT);
       const ang = quadAngleDeg(geom.p0, geom.p1, geom.p2, clampedT);
+      const isFerrySlot = Boolean(route.ferryLocos && i < route.ferryLocos);
       const carG = el(
         'g',
         { transform: `translate(${pt.x.toFixed(1)}, ${pt.y.toFixed(1)}) rotate(${ang.toFixed(1)})` },
@@ -397,9 +445,9 @@ export function createMapRenderer(container, { onRouteTap, getPrefs }) {
           width: segLen.toFixed(1),
           height: 9.2,
           rx: 2.0,
-          fill: COLOR_META[route.color].hex,
-          stroke: '#26201a',
-          'stroke-width': 1.25,
+          fill: isFerrySlot ? '#2b5f85' : route.isBullet ? '#f7f1dd' : COLOR_META[route.color].hex,
+          stroke: route.isBullet ? '#8d6418' : route.isTunnel ? '#1c130e' : '#26201a',
+          'stroke-width': route.isTunnel ? 1.8 : 1.25,
         },
         carG
       );
@@ -424,18 +472,17 @@ export function createMapRenderer(container, { onRouteTap, getPrefs }) {
           x: 0,
           y: 2.6,
           'text-anchor': 'middle',
-          'font-size': 7.1,
+          'font-size': isFerrySlot ? 7.6 : 7.1,
           'font-weight': 'bold',
-          fill: COLOR_META[route.color].textHex,
+          fill: isFerrySlot ? '#f7d875' : route.isBullet ? '#7a5210' : COLOR_META[route.color].textHex,
           class: 'car-symbol',
         },
         carG
       );
-      sym.textContent = COLOR_META[route.color].symbol;
-      segments.push({ rect, sym });
+      sym.textContent = isFerrySlot ? '✦' : route.isBullet ? '›' : COLOR_META[route.color].symbol;
+      segments.push({ rect, sym, isFerrySlot });
     }
 
-    // Wide invisible touch target (>=24 SVG units) for effortless phone tapping
     const hit = el(
       'path',
       {
@@ -457,6 +504,11 @@ export function createMapRenderer(container, { onRouteTap, getPrefs }) {
   const cityNodes = new Map();
   for (const city of CITIES) {
     const cg = el('g', { transform: `translate(${city.x}, ${city.y})`, class: 'city-node' }, citiesLayer);
+    const hubRing = el(
+      'circle',
+      { r: 10.6, fill: 'none', stroke: '#b8841c', 'stroke-width': 1.8, 'stroke-dasharray': '3,2', opacity: 0 },
+      cg
+    );
     const halo = el(
       'circle',
       { r: 13.5, fill: 'none', stroke: '#f0b22a', 'stroke-width': 3.2, opacity: 0, class: 'city-halo' },
@@ -500,7 +552,7 @@ export function createMapRenderer(container, { onRouteTap, getPrefs }) {
       lg
     );
     txt.textContent = city.name;
-    cityNodes.set(city.id, { halo, txt });
+    cityNodes.set(city.id, { halo, hubRing, txt });
   }
 
   // Camera state
@@ -710,6 +762,7 @@ export function createMapRenderer(container, { onRouteTap, getPrefs }) {
     longestPathRouteIds = new Set(),
     selectedRouteId = null,
     lastClaimedRouteId = null,
+    bigCityIds = [],
   }) {
     const prefs = getPrefs();
     const showSymbols = prefs.colorblindSymbols;
@@ -724,23 +777,33 @@ export function createMapRenderer(container, { onRouteTap, getPrefs }) {
       const isRecent = lastClaimedRouteId === routeId;
 
       if (isClaimed) {
+        const builtAsBullet = Boolean(state?.bulletBuiltByRoute?.[routeId]);
         const owner = state.players[ownerIdx];
         g.classList.add('is-claimed');
         g.classList.remove('is-claimable', 'is-filtered-dim');
         g.classList.toggle('is-selected', isSelected);
-        railBase.setAttribute('stroke', isSelected ? '#ffffff' : '#1e1712');
-        railBase.setAttribute('stroke-width', isLongest || isSelected ? 13 : 10.6);
+        railBase.setAttribute('stroke', isSelected ? '#ffffff' : builtAsBullet ? '#182b49' : '#1e1712');
+        railBase.setAttribute('stroke-width', isLongest || isSelected ? 13 : builtAsBullet ? 11.4 : 10.6);
         pulseHalo.setAttribute('opacity', isSelected ? 0.95 : isLongest ? 0.85 : isRecent ? 0.65 : 0);
         pulseHalo.setAttribute('stroke', isLongest ? '#f0b22a' : '#ffffff');
 
         for (const seg of segments) {
-          seg.rect.setAttribute('fill', owner.colorHex);
-          seg.rect.setAttribute('stroke', '#fffaf0');
-          seg.rect.setAttribute('stroke-width', 1.55);
-          seg.sym.textContent = '';
+          if (builtAsBullet) {
+            seg.rect.setAttribute('fill', '#f0c429');
+            seg.rect.setAttribute('stroke', '#182b49');
+            seg.rect.setAttribute('stroke-width', 1.55);
+            seg.sym.textContent = '›';
+            seg.sym.setAttribute('fill', '#182b49');
+          } else {
+            seg.rect.setAttribute('fill', owner.colorHex);
+            seg.rect.setAttribute('stroke', '#fffaf0');
+            seg.rect.setAttribute('stroke-width', 1.55);
+            seg.sym.textContent = '';
+          }
         }
       } else {
         g.classList.remove('is-claimed');
+        const activeBullet = Boolean(route.isBullet && (state?.bulletTrainsLeft || 0) >= route.length);
         const isLegal = legalRouteIds.has(routeId);
         const matchesFilter =
           !filterColor ||
@@ -758,24 +821,83 @@ export function createMapRenderer(container, { onRouteTap, getPrefs }) {
         g.classList.toggle('is-claimable', shouldPulse && !isSelected);
         g.classList.toggle('is-filtered-dim', Boolean(filterColor && !matchesFilter && !isSelected));
 
-        railBase.setAttribute('stroke', isSelected ? '#ffffff' : 'rgba(42, 32, 22, 0.26)');
-        railBase.setAttribute('stroke-width', isSelected ? 13 : 9.8);
+        railBase.setAttribute(
+          'stroke',
+          isSelected
+            ? '#ffffff'
+            : activeBullet
+              ? 'rgba(212, 162, 56, 0.58)'
+              : route.ferryLocos
+                ? 'rgba(35, 96, 134, 0.44)'
+                : 'rgba(42, 32, 22, 0.26)'
+        );
+        railBase.setAttribute('stroke-width', isSelected ? 13 : activeBullet ? 11.4 : 9.8);
         pulseHalo.setAttribute('opacity', isSelected ? 0.96 : shouldPulse ? 0.68 : 0);
         pulseHalo.setAttribute('stroke', isSelected ? '#0099cc' : '#d98a00');
 
         const meta = COLOR_META[route.color];
         for (const seg of segments) {
-          seg.rect.setAttribute('fill', meta.hex);
-          seg.rect.setAttribute('stroke', isSelected ? '#ffffff' : '#26201a');
-          seg.rect.setAttribute('stroke-width', isSelected ? 1.6 : 1.25);
-          seg.sym.textContent = showSymbols ? meta.symbol : route.color === 'gray' ? '═' : '';
+          if (seg.isFerrySlot) {
+            seg.rect.setAttribute('fill', '#2b5f85');
+            seg.rect.setAttribute('stroke', isSelected ? '#ffffff' : '#16354d');
+            seg.rect.setAttribute('stroke-width', isSelected ? 1.6 : 1.35);
+            seg.sym.textContent = '✦';
+            seg.sym.setAttribute('fill', '#f7d875');
+          } else if (activeBullet) {
+            seg.rect.setAttribute('fill', '#f7f1dd');
+            seg.rect.setAttribute('stroke', isSelected ? '#ffffff' : '#8d6418');
+            seg.rect.setAttribute('stroke-width', isSelected ? 1.6 : 1.3);
+            seg.sym.textContent = '›';
+            seg.sym.setAttribute('fill', '#7a5210');
+          } else {
+            seg.rect.setAttribute('fill', meta.hex);
+            seg.rect.setAttribute('stroke', isSelected ? '#ffffff' : route.isTunnel ? '#1c130e' : '#26201a');
+            seg.rect.setAttribute('stroke-width', isSelected ? 1.6 : route.isTunnel ? 1.8 : 1.25);
+            seg.sym.textContent = showSymbols ? meta.symbol : route.color === 'gray' ? '═' : '';
+            seg.sym.setAttribute('fill', meta.textHex);
+          }
         }
       }
     }
 
+    const bigSet = new Set(bigCityIds || []);
+    while (stationsLayer.firstChild) stationsLayer.removeChild(stationsLayer.firstChild);
+    for (const [cityId, ownerIdx] of Object.entries(state?.stationsByCity || {})) {
+      const city = CITY_BY_ID[cityId];
+      const owner = state?.players?.[ownerIdx];
+      if (!city || !owner) continue;
+      const sg = el(
+        'g',
+        { transform: `translate(${(city.x + 11).toFixed(1)}, ${(city.y - 12).toFixed(1)})` },
+        stationsLayer
+      );
+      el(
+        'polygon',
+        {
+          points: '0,-6.5 6.8,-1.2 5.2,-1.2 5.2,5.2 -5.2,5.2 -5.2,-1.2 -6.8,-1.2',
+          fill: 'rgba(20, 14, 10, 0.45)',
+          transform: 'translate(0.9, 1.2)',
+        },
+        sg
+      );
+      el(
+        'polygon',
+        {
+          points: '0,-6.5 6.8,-1.2 5.2,-1.2 5.2,5.2 -5.2,5.2 -5.2,-1.2 -6.8,-1.2',
+          fill: owner.colorHex,
+          stroke: '#fffaf0',
+          'stroke-width': 1.5,
+          'stroke-linejoin': 'round',
+        },
+        sg
+      );
+      el('rect', { x: -1.8, y: 1.0, width: 3.6, height: 4.0, rx: 0.7, fill: '#fffaf0', opacity: 0.92 }, sg);
+    }
+
     while (ticketLayer.firstChild) ticketLayer.removeChild(ticketLayer.firstChild);
-    for (const cNode of cityNodes.values()) {
+    for (const [cityId, cNode] of cityNodes.entries()) {
       cNode.halo.setAttribute('opacity', 0);
+      cNode.hubRing.setAttribute('opacity', bigSet.has(cityId) ? 0.92 : 0);
     }
 
     const showMultiBadges = highlightedTickets.length > 1;

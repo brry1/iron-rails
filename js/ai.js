@@ -1,30 +1,36 @@
 /**
  * Iron Rails — AI Opponent Module (pure ESM, no DOM)
- * Uses Dijkstra shortest-path heuristics to prioritize secret destination tickets,
- * draw matching colors from the face-up market, and claim high-value routes if blocked.
+ * Multi-map & expansion aware: handles Ferries, Tunnels, Stations, and shared Bullet Trains.
  */
 
-import { ROUTES, ROUTE_BY_ID } from './mapData.js';
 import {
   countHand,
+  getStateMap,
   getClaimPaymentOptions,
+  getStationPaymentOptions,
+  getLegalStationCityIds,
   isDoubleRouteBlocked,
   isTicketCompleted,
+  isRouteClaimableAsBullet,
   getLegalRouteIds,
-  getPlayerRoutes,
+  getPlayerEffectiveRoutes,
+  evaluatePlayerTickets,
 } from './gameEngine.js';
 
 export function findShortestTicketPath(state, playerIndex, fromCity, toCity) {
+  const map = getStateMap(state);
   const adj = new Map();
   const playerCount = state.players.length;
 
-  for (const r of ROUTES) {
+  for (const r of map.routes) {
     const owner = state.claimedBy[r.id];
     let cost;
     if (owner === playerIndex) {
       cost = 0;
+    } else if (owner !== undefined && owner !== null && state.bulletBuiltByRoute?.[r.id]) {
+      cost = 0; // Shared claimed Bullet tracks benefit every player
     } else if (owner === undefined) {
-      if (isDoubleRouteBlocked(r, ROUTES, state.claimedBy, playerIndex, playerCount)) continue;
+      if (isDoubleRouteBlocked(r, map.routes, state.claimedBy, playerIndex, playerCount)) continue;
       cost = r.length;
     } else {
       continue;
@@ -79,15 +85,16 @@ export function findShortestTicketPath(state, playerIndex, fromCity, toCity) {
 export function chooseAiTickets(state, playerIndex, pendingTickets, minKeep, rng = Math.random) {
   const player = state.players[playerIndex];
   const difficulty = player.difficulty || 'standard';
-  const playerRoutes = getPlayerRoutes(state, playerIndex);
+  const effRoutes = getPlayerEffectiveRoutes(state, playerIndex);
+  const clampedMin = Math.min(minKeep, pendingTickets.length);
 
   if (difficulty === 'easy') {
     const sorted = pendingTickets.slice().sort((a, b) => a.points - b.points);
-    return sorted.slice(0, minKeep).map((t) => t.id);
+    return sorted.slice(0, clampedMin).map((t) => t.id);
   }
 
   const scored = pendingTickets.map((ticket) => {
-    if (isTicketCompleted(ticket, playerRoutes)) {
+    if (isTicketCompleted(ticket, effRoutes)) {
       return { ticket, score: 1000 + ticket.points, cost: 0 };
     }
     const path = findShortestTicketPath(state, playerIndex, ticket.from, ticket.to);
@@ -95,8 +102,8 @@ export function chooseAiTickets(state, playerIndex, pendingTickets, minKeep, rng
     const trainsMargin = player.trains - path.cost;
     const ratio = ticket.points / Math.max(1, path.cost);
     let score = ratio * 12 + (trainsMargin >= 4 ? 10 : trainsMargin * 2 - 6);
-    if (path.cost > player.trains) score -= 50;
-    const touchesExisting = playerRoutes.some(
+    if (path.cost > player.trains + (state.bulletTrainsLeft || 0)) score -= 50;
+    const touchesExisting = effRoutes.some(
       (r) => r.from === ticket.from || r.to === ticket.from || r.from === ticket.to || r.to === ticket.to
     );
     if (touchesExisting) score += 8;
@@ -104,20 +111,20 @@ export function chooseAiTickets(state, playerIndex, pendingTickets, minKeep, rng
   });
 
   scored.sort((a, b) => b.score - a.score);
-  const kept = scored.slice(0, minKeep);
+  const kept = scored.slice(0, clampedMin);
   const hubCities = new Set();
   for (const k of kept) {
     hubCities.add(k.ticket.from);
     hubCities.add(k.ticket.to);
   }
 
-  for (let i = minKeep; i < scored.length; i += 1) {
+  for (let i = clampedMin; i < scored.length; i += 1) {
     const cand = scored[i];
     const threshold = difficulty === 'hard' ? 14 : 18;
     const sharesHub = hubCities.has(cand.ticket.from) || hubCities.has(cand.ticket.to);
     if (
-      player.trains >= 20 &&
-      cand.cost <= player.trains - 8 &&
+      player.trains >= 14 &&
+      cand.cost <= player.trains - 4 &&
       (cand.score >= threshold || (sharesHub && cand.score >= 10 && rng() < 0.7))
     ) {
       kept.push(cand);
@@ -128,14 +135,59 @@ export function chooseAiTickets(state, playerIndex, pendingTickets, minKeep, rng
   return kept.map((k) => k.ticket.id);
 }
 
+function maybeChooseStationAction(state, map, playerIndex, incompleteTickets) {
+  if (!map.stationsEnabled || incompleteTickets.length === 0) return null;
+  const player = state.players[playerIndex];
+  const legalCities = getLegalStationCityIds(state, playerIndex);
+  if (legalCities.length === 0) return null;
+  const legalSet = new Set(legalCities);
+
+  const blocked = incompleteTickets.filter(
+    (t) => !findShortestTicketPath(state, playerIndex, t.from, t.to)
+  );
+  if (blocked.length === 0) return null;
+
+  const opts = getStationPaymentOptions(player.hand, player);
+  if (opts.length === 0) return null;
+
+  // Look for an unoccupied endpoint of an opponent-claimed route touching a blocked ticket endpoint
+  for (const t of blocked) {
+    for (const targetCity of [t.from, t.to]) {
+      if (!legalSet.has(targetCity)) continue;
+      const hasOpponentRoute = map.routes.some(
+        (r) =>
+          (r.from === targetCity || r.to === targetCity) &&
+          state.claimedBy[r.id] !== undefined &&
+          state.claimedBy[r.id] !== playerIndex
+      );
+      if (hasOpponentRoute) {
+        return { type: 'build_station', cityId: targetCity, paymentOption: opts[0] };
+      }
+    }
+  }
+  return null;
+}
+
 export function chooseAiAction(state, rng = Math.random) {
+  const map = getStateMap(state);
   const playerIndex = state.currentPlayerIndex;
   const player = state.players[playerIndex];
   const difficulty = player.difficulty || 'standard';
   const handCounts = countHand(player.hand);
 
+  if (state.subPhase === 'resolving_tunnel' && state.pendingTunnel) {
+    const pt = state.pendingTunnel;
+    if (!pt.extraPaymentOptions || pt.extraPaymentOptions.length === 0) {
+      return { type: 'resolve_tunnel', accept: false };
+    }
+    if (difficulty === 'easy' && pt.extraNeeded > 2) {
+      return { type: 'resolve_tunnel', accept: false };
+    }
+    return { type: 'resolve_tunnel', accept: true, extraPaymentOption: pt.extraPaymentOptions[0] };
+  }
+
   if (state.subPhase === 'drawing_second') {
-    const needed = computeNeededColors(state, playerIndex);
+    const needed = computeNeededColors(state, map, playerIndex);
     const pick = pickBestMarketIndex(state.market, needed, handCounts, false, difficulty, rng);
     if (pick !== null) return { type: 'draw_face_up', marketIndex: pick };
     if (state.trainDeck.length > 0 || state.discardPile.length > 0) return { type: 'draw_deck' };
@@ -144,25 +196,36 @@ export function chooseAiAction(state, rng = Math.random) {
     return { type: 'pass' };
   }
 
-  const playerRoutes = getPlayerRoutes(state, playerIndex);
-  const incompleteTickets = player.tickets.filter((t) => !isTicketCompleted(t, playerRoutes));
+  const evalRes = evaluatePlayerTickets(state, playerIndex);
+  const incompleteTickets = evalRes.failedTickets;
   const targetRouteScore = new Map();
-  const neededColors = computeNeededColors(state, playerIndex, incompleteTickets, targetRouteScore);
+  const neededColors = computeNeededColors(state, map, playerIndex, incompleteTickets, targetRouteScore);
 
   const legalRouteIds = getLegalRouteIds(state, playerIndex);
   const claimCandidates = [];
   for (const routeId of legalRouteIds) {
-    const route = ROUTE_BY_ID[routeId];
+    const route = map.routeById[routeId];
     const options = getClaimPaymentOptions(player.hand, route);
     if (options.length === 0) continue;
     const bestOpt = options[0];
 
+    const asBullet = isRouteClaimableAsBullet(state, route);
     const ticketPriority = targetRouteScore.get(routeId) || 0;
     let score = route.length * 2.2;
+    if (asBullet) {
+      // Avoid the -20 zero-contribution penalty and compete for Bullet Bonus
+      score += (player.bulletContribution || 0) === 0 ? 28 : 6;
+      if (state.players.some((p) => p.trains <= 2) && (state.bulletTrainsLeft || 0) > 2) {
+        score += 18;
+      }
+    }
     if (ticketPriority > 0) {
       score += 40 + ticketPriority * (difficulty === 'hard' ? 1.5 : 1.0);
     }
     score -= bestOpt.wildCount * (route.length >= 4 ? 1.2 : 3.5);
+    if (route.isTunnel && difficulty === 'standard' && player.hand.length < route.length + 2) {
+      score -= 8;
+    }
     if (player.trains <= 10 || incompleteTickets.length === 0 || state.finalRound) {
       score += route.length * 3.5;
     }
@@ -175,7 +238,7 @@ export function chooseAiAction(state, rng = Math.random) {
       score += (rng() - 0.3) * 18;
       if (ticketPriority > 0) score -= 12;
     }
-    claimCandidates.push({ routeId, route, paymentOption: bestOpt, score, ticketPriority });
+    claimCandidates.push({ routeId, route, paymentOption: bestOpt, score, ticketPriority, asBullet });
   }
 
   claimCandidates.sort((a, b) => b.score - a.score);
@@ -187,6 +250,8 @@ export function chooseAiAction(state, rng = Math.random) {
       state.finalRound ||
       player.trains <= 12 ||
       top.route.length >= 4 ||
+      (top.asBullet && (player.bulletContribution || 0) === 0) ||
+      (top.asBullet && state.players.some((p) => p.trains <= 2) && (state.bulletTrainsLeft || 0) > 2) ||
       player.hand.length >= 10;
     if (isUrgent) {
       return { type: 'claim_route', routeId: top.routeId, paymentOption: top.paymentOption };
@@ -199,7 +264,14 @@ export function chooseAiAction(state, rng = Math.random) {
     }
   }
 
-  const minTrainsForTickets = difficulty === 'hard' ? 14 : 16;
+  if (difficulty !== 'easy') {
+    const stationAction = maybeChooseStationAction(state, map, playerIndex, incompleteTickets);
+    if (stationAction) return stationAction;
+  }
+
+  const minTrainsForTickets = map.bulletEnabled
+    ? (difficulty === 'hard' ? 8 : 10)
+    : (difficulty === 'hard' ? 14 : 16);
   if (
     difficulty !== 'easy' &&
     incompleteTickets.length === 0 &&
@@ -223,14 +295,19 @@ export function chooseAiAction(state, rng = Math.random) {
     };
   }
   if (state.ticketDeck.length > 0) return { type: 'draw_tickets' };
+  if (map.stationsEnabled) {
+    const legalCities = getLegalStationCityIds(state, playerIndex);
+    if (legalCities.length > 0) {
+      const opts = getStationPaymentOptions(player.hand, player);
+      if (opts.length > 0) return { type: 'build_station', cityId: legalCities[0], paymentOption: opts[0] };
+    }
+  }
   return { type: 'pass' };
 }
 
-function computeNeededColors(state, playerIndex, precomputedIncomplete = null, outRouteScores = null) {
-  const player = state.players[playerIndex];
-  const playerRoutes = getPlayerRoutes(state, playerIndex);
+function computeNeededColors(state, map, playerIndex, precomputedIncomplete = null, outRouteScores = null) {
   const incomplete =
-    precomputedIncomplete || player.tickets.filter((t) => !isTicketCompleted(t, playerRoutes));
+    precomputedIncomplete || evaluatePlayerTickets(state, playerIndex).failedTickets;
   const colorNeed = {};
 
   for (const ticket of incomplete) {
@@ -238,9 +315,13 @@ function computeNeededColors(state, playerIndex, precomputedIncomplete = null, o
     if (!path) continue;
     for (const routeId of path.routeIds) {
       if (state.claimedBy[routeId] !== undefined) continue;
-      const route = ROUTE_BY_ID[routeId];
+      const route = map.routeById[routeId];
+      if (!route) continue;
       if (outRouteScores) {
         outRouteScores.set(routeId, (outRouteScores.get(routeId) || 0) + ticket.points);
+      }
+      if (route.ferryLocos) {
+        colorNeed.wild = (colorNeed.wild || 0) + route.ferryLocos * 5;
       }
       if (route.color !== 'gray') {
         colorNeed[route.color] = (colorNeed[route.color] || 0) + route.length + ticket.points * 0.2;
@@ -259,7 +340,7 @@ function pickBestMarketIndex(market, neededColors, handCounts, allowWild, diffic
     if (card === 'wild' && !allowWild) continue;
     let score = 1;
     if (card === 'wild') {
-      score = difficulty === 'easy' ? 2.5 : 8.5;
+      score = (difficulty === 'easy' ? 2.5 : 8.5) + (neededColors.wild || 0) * 0.35;
     } else {
       const need = neededColors[card] || 0;
       const have = handCounts[card] || 0;
