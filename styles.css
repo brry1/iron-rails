@@ -449,7 +449,7 @@ body {
   flex: 1;
   min-height: 0;
   overflow: hidden;
-  background: #101f31;
+  background: radial-gradient(circle at center, #2a211b 0%, #15110e 100%);
 }
 
 .map-mount {

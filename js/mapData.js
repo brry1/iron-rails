@@ -9,6 +9,14 @@ export const MAP_VIEWBOX = { width: 1000, height: 620 };
  * Stylized boutique-cartographic USA & southern Canada mainland SVG paths.
  */
 export const LANDMASS_PATHS = {
+  // Full-bleed northern Canada extension behind the playable map area
+  canadaNorth:
+    'M 0 0 L 1000 0 L 1000 58 L 930 62 L 882 48 L 818 46 L 748 56 L 694 64 L 628 46 L 548 28 L 424 22 L 288 22 L 154 24 L 96 24 L 64 34 L 46 20 L 0 26 Z',
+
+  // Full-bleed northern Mexico extension including stylized Baja California
+  mexicoSouth:
+    'M 146 456 L 168 470 L 214 484 L 266 490 L 318 486 L 352 496 L 386 508 L 418 518 L 434 548 L 456 566 L 468 620 L 266 620 L 246 570 L 220 538 L 194 504 L 196 544 L 218 588 L 228 620 L 194 620 L 176 572 L 154 514 L 136 472 Z',
+
   // Recognizable contiguous USA + southern Canada silhouette
   continent: [
     // British Columbia coast
@@ -26,13 +34,35 @@ export const LANDMASS_PATHS = {
     // Gulf Coast -> Louisiana Delta -> Texas
     'L 724 472 L 680 472 L 640 480 L 614 494 L 588 490',
     'L 556 488 L 520 498 L 494 522 L 474 556 L 456 566',
-    'L 434 548 L 418 518 L 386 508 L 352 496 L 318 478',
+    'L 434 548 L 418 518 L 386 508 L 352 496 L 318 486',
     // Southwest border (NM / AZ / Southern CA)
-    'L 272 478 L 222 468 L 178 462 L 154 456',
+    'L 266 490 L 214 484 L 168 470 L 146 456',
     // California -> Oregon -> Washington -> BC coast
     'L 134 432 L 114 402 L 94 366 L 78 326 L 68 286',
     'L 66 244 L 68 202 L 72 158 L 72 118 L 74 86 L 66 58 Z',
   ].join(' '),
+
+  // Soft watercolor terrain washes clipped to the continent
+  terrainWashes: [
+    // Rockies / Cascades sage wash
+    {
+      d: 'M 140 52 C 210 38, 290 54, 336 122 C 372 178, 382 280, 356 356 C 324 394, 240 382, 188 320 C 122 246, 108 134, 140 52 Z',
+      fill: '#aebc94',
+      opacity: 0.38,
+    },
+    // Appalachians sage wash
+    {
+      d: 'M 730 156 C 788 122, 858 148, 864 216 C 868 292, 818 378, 744 404 C 696 398, 684 342, 710 278 C 724 234, 704 186, 730 156 Z',
+      fill: '#aebc94',
+      opacity: 0.28,
+    },
+    // Southwest warm ochre desert wash
+    {
+      d: 'M 152 346 C 212 318, 326 328, 376 378 C 402 422, 368 480, 292 482 C 210 482, 144 452, 138 398 C 134 372, 142 356, 152 346 Z',
+      fill: '#dfc796',
+      opacity: 0.28,
+    },
+  ],
 
   // Great Lakes carved subtly between USA and Canada
   greatLakes: [
@@ -59,12 +89,15 @@ export const LANDMASS_PATHS = {
     'M 776 266 l 7 -11 l 7 11 M 762 298 l 7 -11 l 7 11 M 744 334 l 7 -11 l 7 11 M 724 366 l 7 -11 l 7 11',
   ],
 
-  // Subtle state-region meridian dividers + US/Canada border for authentic atlas feel
-  subtleRegions: [
-    // US-Canada 49th parallel -> Great Lakes -> St. Lawrence border
+  // Dashed international borders (49th parallel, St. Lawrence, and Rio Grande)
+  internationalBorders: [
     'M 74 88 L 154 88 L 276 88 L 412 90 L 512 94 L 542 104 L 596 128',
     'M 786 160 L 826 126 L 866 112 L 896 106',
-    // Regional meridians & parallels
+    'M 146 456 L 168 470 L 214 484 L 266 490 L 318 486 L 352 496 L 386 508 L 418 518 L 434 548 L 456 566',
+  ],
+
+  // Subtle state/province hairline dividers for authentic atlas feel
+  subtleRegions: [
     'M 186 88 L 186 244',
     'M 276 88 L 276 246',
     'M 362 89 L 362 248',
@@ -94,16 +127,16 @@ export const CITIES = [
   { id: 'montreal',      name: 'Montreal',        x: 848, y: 84,  labelDx: 0,   labelDy: -15 },
 
   // West & Mountain (10)
-  { id: 'seattle',       name: 'Seattle',         x: 112, y: 118, labelDx: -16, labelDy: -13 },
-  { id: 'portland',      name: 'Portland',        x: 94,  y: 184, labelDx: -8,  labelDy: 21  },
-  { id: 'sanfrancisco',  name: 'San Francisco',   x: 84,  y: 316, labelDx: 16,  labelDy: 22  },
-  { id: 'losangeles',    name: 'Los Angeles',     x: 138, y: 416, labelDx: 4,   labelDy: 22  },
-  { id: 'helena',        name: 'Helena',          x: 274, y: 158, labelDx: 0,   labelDy: -15 },
-  { id: 'saltlake',      name: 'Salt Lake City',  x: 228, y: 266, labelDx: 0,   labelDy: -15 },
-  { id: 'lasvegas',      name: 'Las Vegas',       x: 192, y: 362, labelDx: -6,  labelDy: -15 },
-  { id: 'phoenix',       name: 'Phoenix',         x: 238, y: 440, labelDx: 0,   labelDy: 21  },
-  { id: 'denver',        name: 'Denver',          x: 350, y: 286, labelDx: 0,   labelDy: -15 },
-  { id: 'santafe',       name: 'Santa Fe',        x: 328, y: 382, labelDx: 10,  labelDy: -15 },
+  { id: 'seattle',       name: 'Seattle',         x: 112, y: 118, labelDx: -24, labelDy: -11 },
+  { id: 'portland',      name: 'Portland',        x: 96,  y: 184, labelDx: -12, labelDy: 20  },
+  { id: 'sanfrancisco',  name: 'San Francisco',   x: 86,  y: 316, labelDx: -4,  labelDy: 22  },
+  { id: 'losangeles',    name: 'Los Angeles',     x: 142, y: 418, labelDx: -26, labelDy: 22  },
+  { id: 'helena',        name: 'Helena',          x: 274, y: 158, labelDx: -18, labelDy: -14 },
+  { id: 'saltlake',      name: 'Salt Lake City',  x: 230, y: 264, labelDx: -10, labelDy: -15 },
+  { id: 'lasvegas',      name: 'Las Vegas',       x: 196, y: 364, labelDx: -8,  labelDy: 19  },
+  { id: 'phoenix',       name: 'Phoenix',         x: 242, y: 424, labelDx: -14, labelDy: -14 },
+  { id: 'denver',        name: 'Denver',          x: 350, y: 286, labelDx: 18,  labelDy: -13 },
+  { id: 'santafe',       name: 'Santa Fe',        x: 332, y: 380, labelDx: -28, labelDy: 4   },
 
   // Midwest & Plains (7)
   { id: 'duluth',        name: 'Duluth',          x: 522, y: 154, labelDx: 0,   labelDy: -15 },
@@ -115,15 +148,15 @@ export const CITIES = [
   { id: 'saintlouis',    name: 'Saint Louis',     x: 576, y: 320, labelDx: -6,  labelDy: 21  },
 
   // South (9)
-  { id: 'elpaso',        name: 'El Paso',         x: 316, y: 468, labelDx: 0,   labelDy: 21  },
+  { id: 'elpaso',        name: 'El Paso',         x: 320, y: 468, labelDx: -4,  labelDy: 21  },
   { id: 'dallas',        name: 'Dallas',          x: 460, y: 448, labelDx: -14, labelDy: -16 },
   { id: 'houston',       name: 'Houston',         x: 496, y: 514, labelDx: 0,   labelDy: 21  },
-  { id: 'neworleans',    name: 'New Orleans',     x: 604, y: 476, labelDx: 0,   labelDy: 21  },
+  { id: 'neworleans',    name: 'New Orleans',     x: 604, y: 484, labelDx: -8,  labelDy: 21  },
   { id: 'nashville',     name: 'Nashville',       x: 656, y: 368, labelDx: 0,   labelDy: 20  },
-  { id: 'atlanta',       name: 'Atlanta',         x: 716, y: 416, labelDx: -14, labelDy: 21  },
+  { id: 'atlanta',       name: 'Atlanta',         x: 716, y: 414, labelDx: -18, labelDy: -14 },
   { id: 'raleigh',       name: 'Raleigh',         x: 786, y: 356, labelDx: 34,  labelDy: 4   },
   { id: 'charleston',    name: 'Charleston',      x: 786, y: 424, labelDx: 44,  labelDy: 4   },
-  { id: 'miami',         name: 'Miami',           x: 806, y: 552, labelDx: 0,   labelDy: 21  },
+  { id: 'miami',         name: 'Miami',           x: 806, y: 550, labelDx: 0,   labelDy: 20  },
 
   // Northeast & Mid-Atlantic (4)
   { id: 'pittsburgh',    name: 'Pittsburgh',      x: 752, y: 252, labelDx: -16, labelDy: -14 },
@@ -136,24 +169,25 @@ export const CITY_BY_ID = Object.fromEntries(CITIES.map((c) => [c.id, c]));
 
 /**
  * 100 balanced USA & Canada railway routes (lengths 1–6 across all 8 colors + gray).
- * Parallel double-route siblings share the exact same doubleGroup and opposite curveOffset.
+ * Parallel double-route siblings share doubleGroup with opposite curveOffset lane spacing.
+ * `arch` bows the curve midpoint while keeping single routes anchored dead-center on city dots.
  */
 export const ROUTES = [
   // Canada & Pacific Northwest
   { id: 'r_van_cal',     from: 'vancouver',     to: 'calgary',       length: 3, color: 'gray' },
   { id: 'r_van_sea_1',   from: 'vancouver',     to: 'seattle',       length: 1, color: 'gray',   doubleGroup: 'van_sea', curveOffset: -7 },
   { id: 'r_van_sea_2',   from: 'vancouver',     to: 'seattle',       length: 1, color: 'gray',   doubleGroup: 'van_sea', curveOffset: 7 },
-  { id: 'r_cal_sea',     from: 'calgary',       to: 'seattle',       length: 4, color: 'gray' },
+  { id: 'r_cal_sea',     from: 'calgary',       to: 'seattle',       length: 4, color: 'gray',   arch: -8 },
   { id: 'r_cal_hel',     from: 'calgary',       to: 'helena',        length: 4, color: 'gray' },
-  { id: 'r_cal_win',     from: 'calgary',       to: 'winnipeg',      length: 6, color: 'white' },
+  { id: 'r_cal_win',     from: 'calgary',       to: 'winnipeg',      length: 6, color: 'white',  arch: -14 },
   { id: 'r_win_hel',     from: 'winnipeg',      to: 'helena',        length: 4, color: 'blue' },
   { id: 'r_win_dul',     from: 'winnipeg',      to: 'duluth',        length: 4, color: 'black' },
   { id: 'r_win_ssm',     from: 'winnipeg',      to: 'saultstemarie', length: 6, color: 'gray' },
   { id: 'r_ssm_dul',     from: 'saultstemarie', to: 'duluth',        length: 3, color: 'gray' },
   { id: 'r_ssm_tor',     from: 'saultstemarie', to: 'toronto',       length: 2, color: 'gray' },
-  { id: 'r_ssm_mon',     from: 'saultstemarie', to: 'montreal',      length: 5, color: 'black' },
+  { id: 'r_ssm_mon',     from: 'saultstemarie', to: 'montreal',      length: 5, color: 'black',  arch: -14 },
   { id: 'r_tor_mon',     from: 'toronto',       to: 'montreal',      length: 3, color: 'gray' },
-  { id: 'r_tor_dul',     from: 'toronto',       to: 'duluth',        length: 6, color: 'pink' },
+  { id: 'r_tor_dul',     from: 'toronto',       to: 'duluth',        length: 6, color: 'pink',   arch: -6 },
   { id: 'r_tor_chi',     from: 'toronto',       to: 'chicago',       length: 4, color: 'white' },
   { id: 'r_tor_pit',     from: 'toronto',       to: 'pittsburgh',    length: 2, color: 'gray' },
   { id: 'r_mon_bos_1',   from: 'montreal',      to: 'boston',        length: 2, color: 'gray',   doubleGroup: 'mon_bos', curveOffset: -7 },
@@ -164,20 +198,20 @@ export const ROUTES = [
   { id: 'r_sea_por_1',   from: 'seattle',       to: 'portland',      length: 1, color: 'gray',   doubleGroup: 'sea_por', curveOffset: -7 },
   { id: 'r_sea_por_2',   from: 'seattle',       to: 'portland',      length: 1, color: 'gray',   doubleGroup: 'sea_por', curveOffset: 7 },
   { id: 'r_sea_hel',     from: 'seattle',       to: 'helena',        length: 6, color: 'yellow' },
-  { id: 'r_por_sf_1',    from: 'portland',      to: 'sanfrancisco',  length: 5, color: 'green',  doubleGroup: 'por_sf', curveOffset: -7 },
-  { id: 'r_por_sf_2',    from: 'portland',      to: 'sanfrancisco',  length: 5, color: 'pink',   doubleGroup: 'por_sf', curveOffset: 7 },
-  { id: 'r_por_slc',     from: 'portland',      to: 'saltlake',      length: 6, color: 'blue' },
+  { id: 'r_por_sf_1',    from: 'portland',      to: 'sanfrancisco',  length: 5, color: 'green',  doubleGroup: 'por_sf', curveOffset: -7, arch: 14 },
+  { id: 'r_por_sf_2',    from: 'portland',      to: 'sanfrancisco',  length: 5, color: 'pink',   doubleGroup: 'por_sf', curveOffset: 7,  arch: 14 },
+  { id: 'r_por_slc',     from: 'portland',      to: 'saltlake',      length: 6, color: 'blue',   arch: -18 },
 
   // California & Desert Southwest
   { id: 'r_sf_slc_1',    from: 'sanfrancisco',  to: 'saltlake',      length: 5, color: 'orange', doubleGroup: 'sf_slc', curveOffset: -7 },
   { id: 'r_sf_slc_2',    from: 'sanfrancisco',  to: 'saltlake',      length: 5, color: 'white',  doubleGroup: 'sf_slc', curveOffset: 7 },
-  { id: 'r_sf_la_1',     from: 'sanfrancisco',  to: 'losangeles',    length: 3, color: 'yellow', doubleGroup: 'sf_la', curveOffset: -7 },
-  { id: 'r_sf_la_2',     from: 'sanfrancisco',  to: 'losangeles',    length: 3, color: 'pink',   doubleGroup: 'sf_la', curveOffset: 7 },
+  { id: 'r_sf_la_1',     from: 'sanfrancisco',  to: 'losangeles',    length: 3, color: 'yellow', doubleGroup: 'sf_la', curveOffset: -7, arch: 10 },
+  { id: 'r_sf_la_2',     from: 'sanfrancisco',  to: 'losangeles',    length: 3, color: 'pink',   doubleGroup: 'sf_la', curveOffset: 7,  arch: 10 },
   { id: 'r_la_lv',       from: 'losangeles',    to: 'lasvegas',      length: 2, color: 'gray' },
   { id: 'r_la_phx',      from: 'losangeles',    to: 'phoenix',       length: 3, color: 'gray' },
-  { id: 'r_la_elp',      from: 'losangeles',    to: 'elpaso',        length: 6, color: 'black' },
-  { id: 'r_lv_slc',      from: 'lasvegas',      to: 'saltlake',      length: 3, color: 'orange' },
-  { id: 'r_phx_den',     from: 'phoenix',       to: 'denver',        length: 5, color: 'white' },
+  { id: 'r_la_elp',      from: 'losangeles',    to: 'elpaso',        length: 6, color: 'black',  arch: 26 },
+  { id: 'r_lv_slc',      from: 'lasvegas',      to: 'saltlake',      length: 3, color: 'orange', arch: 12 },
+  { id: 'r_phx_den',     from: 'phoenix',       to: 'denver',        length: 5, color: 'white',  arch: -14 },
   { id: 'r_phx_sf',      from: 'phoenix',       to: 'santafe',       length: 3, color: 'gray' },
   { id: 'r_phx_elp',     from: 'phoenix',       to: 'elpaso',        length: 3, color: 'gray' },
 
@@ -186,17 +220,17 @@ export const ROUTES = [
   { id: 'r_hel_den',     from: 'helena',        to: 'denver',        length: 4, color: 'green' },
   { id: 'r_hel_oma',     from: 'helena',        to: 'omaha',         length: 5, color: 'red' },
   { id: 'r_hel_dul',     from: 'helena',        to: 'duluth',        length: 6, color: 'orange' },
-  { id: 'r_slc_den_1',   from: 'saltlake',      to: 'denver',        length: 3, color: 'red',    doubleGroup: 'slc_den', curveOffset: -7 },
-  { id: 'r_slc_den_2',   from: 'saltlake',      to: 'denver',        length: 3, color: 'yellow', doubleGroup: 'slc_den', curveOffset: 7 },
+  { id: 'r_slc_den_1',   from: 'saltlake',      to: 'denver',        length: 3, color: 'red',    doubleGroup: 'slc_den', curveOffset: -7, arch: -10 },
+  { id: 'r_slc_den_2',   from: 'saltlake',      to: 'denver',        length: 3, color: 'yellow', doubleGroup: 'slc_den', curveOffset: 7,  arch: -10 },
   { id: 'r_den_sf',      from: 'denver',        to: 'santafe',       length: 2, color: 'gray' },
-  { id: 'r_den_oma',     from: 'denver',        to: 'omaha',         length: 4, color: 'pink' },
-  { id: 'r_den_kc_1',    from: 'denver',        to: 'kansascity',    length: 4, color: 'black',  doubleGroup: 'den_kc', curveOffset: -7 },
-  { id: 'r_den_kc_2',    from: 'denver',        to: 'kansascity',    length: 4, color: 'orange', doubleGroup: 'den_kc', curveOffset: 7 },
-  { id: 'r_den_okc',     from: 'denver',        to: 'oklahomacity',  length: 4, color: 'red' },
+  { id: 'r_den_oma',     from: 'denver',        to: 'omaha',         length: 4, color: 'pink',   arch: -12 },
+  { id: 'r_den_kc_1',    from: 'denver',        to: 'kansascity',    length: 4, color: 'black',  doubleGroup: 'den_kc', curveOffset: -7, arch: 8 },
+  { id: 'r_den_kc_2',    from: 'denver',        to: 'kansascity',    length: 4, color: 'orange', doubleGroup: 'den_kc', curveOffset: 7,  arch: 8 },
+  { id: 'r_den_okc',     from: 'denver',        to: 'oklahomacity',  length: 4, color: 'red',    arch: 12 },
   { id: 'r_sf_elp',      from: 'santafe',       to: 'elpaso',        length: 2, color: 'gray' },
   { id: 'r_sf_okc',      from: 'santafe',       to: 'oklahomacity',  length: 3, color: 'blue' },
-  { id: 'r_elp_dal',     from: 'elpaso',        to: 'dallas',        length: 4, color: 'red' },
-  { id: 'r_elp_hou',     from: 'elpaso',        to: 'houston',       length: 6, color: 'green' },
+  { id: 'r_elp_dal',     from: 'elpaso',        to: 'dallas',        length: 4, color: 'red',    arch: 4 },
+  { id: 'r_elp_hou',     from: 'elpaso',        to: 'houston',       length: 6, color: 'green',  arch: 14 },
   { id: 'r_elp_okc',     from: 'elpaso',        to: 'oklahomacity',  length: 5, color: 'yellow' },
 
   // Plains, Midwest & Texas
@@ -224,22 +258,22 @@ export const ROUTES = [
   // Midwest & South
   { id: 'r_chi_stl_1',   from: 'chicago',       to: 'saintlouis',    length: 2, color: 'green',  doubleGroup: 'chi_stl', curveOffset: -7 },
   { id: 'r_chi_stl_2',   from: 'chicago',       to: 'saintlouis',    length: 2, color: 'white',  doubleGroup: 'chi_stl', curveOffset: 7 },
-  { id: 'r_chi_pit_1',   from: 'chicago',       to: 'pittsburgh',    length: 3, color: 'orange', doubleGroup: 'chi_pit', curveOffset: -7 },
-  { id: 'r_chi_pit_2',   from: 'chicago',       to: 'pittsburgh',    length: 3, color: 'black',  doubleGroup: 'chi_pit', curveOffset: 7 },
+  { id: 'r_chi_pit_1',   from: 'chicago',       to: 'pittsburgh',    length: 3, color: 'orange', doubleGroup: 'chi_pit', curveOffset: -7, arch: -10 },
+  { id: 'r_chi_pit_2',   from: 'chicago',       to: 'pittsburgh',    length: 3, color: 'black',  doubleGroup: 'chi_pit', curveOffset: 7,  arch: -10 },
   { id: 'r_stl_nas',     from: 'saintlouis',    to: 'nashville',     length: 2, color: 'gray' },
-  { id: 'r_stl_pit',     from: 'saintlouis',    to: 'pittsburgh',    length: 5, color: 'green' },
-  { id: 'r_nas_pit',     from: 'nashville',     to: 'pittsburgh',    length: 4, color: 'yellow' },
+  { id: 'r_stl_pit',     from: 'saintlouis',    to: 'pittsburgh',    length: 5, color: 'green',  arch: 2 },
+  { id: 'r_nas_pit',     from: 'nashville',     to: 'pittsburgh',    length: 4, color: 'yellow', arch: 10 },
   { id: 'r_nas_ral',     from: 'nashville',     to: 'raleigh',       length: 3, color: 'black' },
   { id: 'r_nas_atl',     from: 'nashville',     to: 'atlanta',       length: 1, color: 'gray' },
-  { id: 'r_no_atl_1',    from: 'neworleans',    to: 'atlanta',       length: 4, color: 'yellow', doubleGroup: 'no_atl', curveOffset: -7 },
-  { id: 'r_no_atl_2',    from: 'neworleans',    to: 'atlanta',       length: 4, color: 'orange', doubleGroup: 'no_atl', curveOffset: 7 },
-  { id: 'r_no_mia',      from: 'neworleans',    to: 'miami',         length: 6, color: 'red',    curveOffset: -24 },
+  { id: 'r_no_atl_1',    from: 'neworleans',    to: 'atlanta',       length: 4, color: 'yellow', doubleGroup: 'no_atl', curveOffset: -7, arch: -12 },
+  { id: 'r_no_atl_2',    from: 'neworleans',    to: 'atlanta',       length: 4, color: 'orange', doubleGroup: 'no_atl', curveOffset: 7,  arch: -12 },
+  { id: 'r_no_mia',      from: 'neworleans',    to: 'miami',         length: 6, color: 'red',    arch: -18 },
   { id: 'r_atl_ral_1',   from: 'atlanta',       to: 'raleigh',       length: 2, color: 'gray',   doubleGroup: 'atl_ral', curveOffset: -7 },
   { id: 'r_atl_ral_2',   from: 'atlanta',       to: 'raleigh',       length: 2, color: 'gray',   doubleGroup: 'atl_ral', curveOffset: 7 },
   { id: 'r_atl_cha',     from: 'atlanta',       to: 'charleston',    length: 2, color: 'gray' },
   { id: 'r_atl_mia',     from: 'atlanta',       to: 'miami',         length: 5, color: 'blue' },
   { id: 'r_ral_cha',     from: 'raleigh',       to: 'charleston',    length: 2, color: 'gray' },
-  { id: 'r_cha_mia',     from: 'charleston',    to: 'miami',         length: 4, color: 'pink',   curveOffset: 8 },
+  { id: 'r_cha_mia',     from: 'charleston',    to: 'miami',         length: 4, color: 'pink',   arch: -12 },
 
   // Northeast & Mid-Atlantic
   { id: 'r_pit_ny_1',    from: 'pittsburgh',    to: 'newyork',       length: 2, color: 'white',  doubleGroup: 'pit_ny', curveOffset: -7 },
