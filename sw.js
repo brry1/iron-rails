@@ -1,4 +1,4 @@
-const CACHE_NAME = 'iron-rails-v11';
+const CACHE_NAME = 'iron-rails-v12';
 
 const PRECACHE_URLS = [
   './',
